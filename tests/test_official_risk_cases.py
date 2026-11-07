@@ -184,6 +184,7 @@ class OfficialRiskPersistenceTest(unittest.TestCase):
             existing_evidence=[],
             media_reports=[{
                 "media_key": "media:jiangte",
+                "summary": "因碳酸锂期货价格上涨致期货账户出现亏损",
                 "code": "002176",
                 "event_date": "2025-12-28",
                 "risk_type": "loss",

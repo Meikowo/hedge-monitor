@@ -7,6 +7,8 @@ on:
       - 'scripts/backfill_risk_media_leads.py'
       - 'scripts/fetch_risk_media_leads.py'
       - 'scripts/publish_risk_media_reports.py'
+      - 'scripts/risk_quality.py'
+      - 'tests/test_risk_quality_regressions.py'
       - 'config/risk_media_queries.yml'
       - 'config/risk_media_publishers.yml'
       - 'db/008_risk_media_public.sql'
@@ -95,7 +97,7 @@ jobs:
         run: python scripts/publish_risk_media_reports.py --write
       - name: Validate historical backfill on push
         if: github.event_name == 'push'
-        run: python -m unittest tests.test_risk_media tests.test_risk_media_backfill tests.test_risk_media_public tests.test_risk_schema -v
+        run: python -m unittest tests.test_risk_media tests.test_risk_media_backfill tests.test_risk_media_public tests.test_risk_schema tests.test_risk_quality_regressions -v
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -142,3 +142,19 @@ assert.match(csv, /媒体报道／未核实/);
 assert.match(csv, /https:\/\/example\.com\/media/);
 
 console.log("risk production logic ok");
+
+const unrelated = buildRiskRows({
+  ...officialPayload,
+  reports: [{ ...mediaPayload.reports[0], official_case_key: null, publish_status: "published" }],
+});
+assert.equal(unrelated.length, 2, "nearby same-company loss must not be hidden without a verified link");
+const withMediaEvidence = buildRiskRows({
+  ...officialPayload,
+  ...mediaPayload,
+  sources: [...mediaPayload.sources, { ...mediaPayload.sources[0], source_key: "linked", media_key: "media:duplicate" }],
+});
+assert.equal(withMediaEvidence.find((row) => row.id === "case:official").documents.length, 2,
+  "explicitly linked media must remain accessible in official case details");
+const pending = buildRiskRows({ ...officialPayload, cases: [{ ...officialPayload.cases[0], need_review: true }] });
+assert.match(pending[0].verificationStatus, /待复核/);
+assert.equal(buildRiskRows({ ...officialPayload, cases: [{ ...officialPayload.cases[0], case_status: "已排除" }] }).length, 0);

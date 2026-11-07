@@ -251,6 +251,7 @@ class PublicationGroupingTest(unittest.TestCase):
             "event_date": "2025-12-20",
             "risk_type": "loss",
             "instruments": ["商品期货"],
+            "summary": "据新浪财经报道：据公司披露，碳酸锂期货套保累计亏损超过5000万元",
         }
         self.assertEqual(
             self.publisher.find_matching_report(self.lead, [existing]),
@@ -365,6 +366,7 @@ class PublicationGroupingTest(unittest.TestCase):
         }
         existing = [{
             "media_key": media_key,
+            "summary": "据公司披露，碳酸锂期货套保累计亏损超过5000万元",
             "code": "002176",
             "event_date": "2025-12-28",
             "risk_type": "loss",

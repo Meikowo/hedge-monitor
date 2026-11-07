@@ -7,7 +7,7 @@ import argparse
 import datetime as dt
 import hashlib
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -16,8 +16,10 @@ import yaml
 
 try:
     from scripts.fetch_risk_media_leads import normalize_url, relevant_contexts
+    from scripts.risk_quality import explicit_stock_codes, company_name_present, offset_only_loss, same_event_text
 except ModuleNotFoundError:
     from fetch_risk_media_leads import normalize_url, relevant_contexts
+    from risk_quality import explicit_stock_codes, company_name_present, offset_only_loss, same_event_text
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -39,6 +41,7 @@ class PublicationBatch:
     lead_updates: list[dict[str, Any]]
     rejections: dict[str, str]
     report_updates: list[dict[str, Any]]
+    source_updates: list[dict[str, Any]] = field(default_factory=list)
 
 
 NON_EVENT_PHRASES = (
@@ -136,13 +139,15 @@ def company_identity_present(lead: dict[str, Any]) -> bool:
     code = str(lead.get("code") or "").strip()
     company_name = str(lead.get("company_name") or "").strip()
     text = f"{lead.get('title') or ''}\n{lead.get('snippet') or ''}"
-    explicit_codes = set(re.findall(r"(?<!\d)([0368]\d{5})(?!\d)", text))
+    explicit_codes = explicit_stock_codes(text)
     if explicit_codes:
         return code in explicit_codes
-    return any(alias in text for alias in _company_aliases(company_name))
+    return any(company_name_present(alias, text) for alias in _company_aliases(company_name))
 
 
 def material_derivative_event_contexts(lead: dict[str, Any]) -> list[str]:
+    if offset_only_loss(f"{lead.get('title') or ''}。{lead.get('snippet') or ''}"):
+        return []
     contexts = relevant_contexts(
         str(lead.get("title") or ""),
         str(lead.get("snippet") or ""),
@@ -150,6 +155,8 @@ def material_derivative_event_contexts(lead: dict[str, Any]) -> list[str]:
     accepted: list[str] = []
     for context in contexts:
         compact = re.sub(r"\s+", "", context)
+        if not re.search(r"亏损|损失|强平|爆仓|保证金不足|未经授权|超授权|问询函|监管函|处罚|立案|处分|整改", compact):
+            continue
         if any(phrase in compact for phrase in NON_EVENT_PHRASES):
             continue
         if any(pattern.search(compact) for pattern in MATERIAL_EVENT_PATTERNS):
@@ -172,7 +179,10 @@ def publication_rejection_reason(
     if parts.scheme.lower() != "https" or not parts.netloc:
         return "来源 URL 不是 HTTPS"
 
-    host = _normalize_host(lead.get("source_domain") or parts.netloc)
+    host = _normalize_host(parts.hostname)
+    declared_host = _normalize_host(lead.get('source_domain'))
+    if declared_host and declared_host != host:
+        return "来源域名与 URL 不一致"
     if not host:
         return "缺少具名媒体来源"
     if _matches_any_host(host, policy.official_hosts):
@@ -181,6 +191,8 @@ def publication_rejection_reason(
         return "来源属于论坛、股吧或社交平台"
 
     normalized_path = parts.path.lower()
+    if '/aigc/' in normalized_path or 'vcb_allbulletindetail' in normalized_path:
+        return "自动生成文章或公告转载，保留线索待官方核验"
     if any(term in normalized_path for term in policy.blocked_path_terms):
         return "来源路径属于自媒体或社区内容"
     if publisher_for_domain(host, policy) is None:
@@ -272,6 +284,9 @@ def find_matching_report(
             continue
         if not lead_derivatives.intersection(_report_derivative_families(report)):
             continue
+        if not any(same_event_text(context, report.get('summary', ''))
+                   for context in material_derivative_event_contexts(lead)):
+            continue
         return str(report.get("media_key") or "") or None
     return None
 
@@ -351,6 +366,7 @@ def publish_candidates(
     known_report_keys = set(existing_report_keys)
     linked_decisions: dict[str, list[bool]] = {}
     known_source_keys: set[str] = set()
+    source_updates: list[dict[str, Any]] = []
 
     for lead in leads:
         lead_key = str(lead.get("lead_key") or "")
@@ -366,6 +382,7 @@ def publish_candidates(
             rejections[lead_key] = "线索已排除"
             if linked_media_key:
                 linked_decisions.setdefault(linked_media_key, []).append(False)
+                source_updates.append({'source_key': _source_key(normalize_url(lead['url'])), 'withdrawn': True})
             continue
 
         reason = publication_rejection_reason(lead, policy)
@@ -373,18 +390,25 @@ def publish_candidates(
             rejections[lead_key] = reason
             if linked_media_key:
                 linked_decisions.setdefault(linked_media_key, []).append(False)
+                source_updates.append({'source_key': _source_key(normalize_url(lead['url'])), 'withdrawn': True})
             continue
-        if linked_media_key:
-            linked_decisions.setdefault(linked_media_key, []).append(True)
         publisher_name = publisher_for_domain(lead.get("source_domain"), policy)
         if publisher_name is None:
             rejections[lead_key] = "缺少具名媒体来源"
             continue
 
-        media_key = linked_media_key or find_matching_report(lead, working_reports)
+        media_key = find_matching_report(lead, working_reports)
+        if not media_key:
+            media_key = _media_key(lead_key)
+            if media_key in known_report_keys:
+                # Same URL/lead can change periods or facts; do not reuse its old event.
+                media_key = _media_key(lead_key + '|' + '|'.join(material_derivative_event_contexts(lead)))
+        if linked_media_key:
+            linked_decisions.setdefault(linked_media_key, []).append(media_key == linked_media_key)
         is_new_report = not media_key or media_key not in known_report_keys
         media_key = media_key or _media_key(lead_key)
         report, source = prepare_public_rows(lead, publisher_name, media_key)
+        source['withdrawn'] = False
         if is_new_report:
             reports.append(report)
             working_reports.append(report)
@@ -403,7 +427,7 @@ def publish_candidates(
         if media_key in existing_report_keys and decisions and not any(decisions)
     ]
     return PublicationBatch(
-        reports, sources, lead_updates, rejections, report_updates
+        reports, sources, lead_updates, rejections, report_updates, source_updates
     )
 
 
@@ -414,6 +438,11 @@ def persist_batch(batch: PublicationBatch, sb_upsert, sb_request) -> tuple[int, 
     source_count = sb_upsert(
         "risk_media_report_sources", batch.sources, "source_key"
     )
+    for update in batch.source_updates:
+        sb_request('PATCH', 'risk_media_report_sources',
+                   params={'source_key': f"eq.{update['source_key']}"},
+                   json_body={'withdrawn': True},
+                   extra_headers={'Prefer': 'return=minimal'})
     for update in batch.lead_updates:
         sb_request(
             "PATCH",
@@ -469,7 +498,7 @@ def run_publication(
     existing_reports = sb_select(
         "risk_media_reports",
         {
-            "select": "media_key,code,event_date,risk_type,instruments,publish_status",
+            "select": "media_key,code,event_date,risk_type,instruments,publish_status,summary",
             "publish_status": "in.(published,corroborated)",
             "order": "event_date.asc,media_key.asc",
         },

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import re
 
 
 DERIVATIVE_TERMS = (
@@ -126,6 +127,9 @@ def assess_relevance(
 ) -> RelevanceAssessment:
     """Conservative rule gate; formal cases still require LLM and human review."""
     combined = f"{title}\n{text}"
+    combined = re.sub(r"\s+", "", combined)
+    combined = re.sub(r"(?:股票|证券)(?:及其|及|和其)?衍生品种(?:交易)?(?:价格)?", "股票价格", combined)
+    combined = re.sub(r"证券期货市场(?:违法失信信息公开查询平台|诚信档案数据库|诚信档案)", "证券市场档案", combined)
     # 监管决定末尾的固定表述不是上市公司开展期货业务的事实。
     combined = combined.replace("证券期货市场诚信档案数据库", "证券市场诚信档案数据库")
     combined = combined.replace("证券期货市场诚信档案", "证券市场诚信档案")

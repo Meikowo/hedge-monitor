@@ -259,6 +259,10 @@ def match_companies(
     rows: Iterable[dict[str, Any]],
     companies: Iterable[dict[str, Any]],
 ) -> list[dict[str, Any]]:
+    try:
+        from scripts.risk_quality import explicit_stock_codes, company_name_present
+    except ModuleNotFoundError:
+        from risk_quality import explicit_stock_codes, company_name_present
     candidates: list[tuple[str, str]] = []
     for company in companies:
         code = str(company.get("code") or "").strip()
@@ -272,9 +276,9 @@ def match_companies(
     for row in rows:
         clean = dict(row)
         text = f"{clean.get('title') or ''}\n{clean.get('snippet') or ''}"
-        code_match = re.search(r"(?<!\d)([0368]\d{5})(?!\d)", text)
+        codes = explicit_stock_codes(text)
         matched_name = None
-        matched_code = code_match.group(1) if code_match else None
+        matched_code = next(iter(codes)) if len(codes) == 1 else None
         if matched_code:
             for name, code in candidates:
                 if code == matched_code:
@@ -282,7 +286,7 @@ def match_companies(
                     break
         if not matched_code:
             for name, code in candidates:
-                if name in text:
+                if company_name_present(name, text):
                     matched_name, matched_code = name, code
                     break
         if matched_code:

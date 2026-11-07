@@ -36,6 +36,8 @@ jobs:
         with:
           python-version: '3.12'
       - run: pip install -r requirements.txt
+      - name: Validate risk quality gates
+        run: python -m unittest tests.test_official_risk_cases tests.test_risk_quality_regressions
       - name: Validate manual write confirmation
         if: github.event_name == 'workflow_dispatch'
         env:

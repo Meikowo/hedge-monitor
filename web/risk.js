@@ -1,5 +1,5 @@
 const RISK_LABELS = {
-  loss: "重大衍生品损失",
+  loss: "衍生品损失报道",
   margin_liquidity: "保证金与流动性风险",
   unauthorized: "超授权或未经授权开展",
   speculation: "偏离套保目的/投机化",
@@ -75,7 +75,7 @@ function normalizeOfficialCase(row, payload) {
     id: row.case_key,
     officialCaseKey: row.case_key,
     evidenceLevel: "official_verified",
-    verificationStatus: "官方证据",
+    verificationStatus: row.need_review === true ? "官方来源／待复核" : "官方证据",
     date: dateValue(row.event_date || row.first_disclosure_date),
     company: row.company_name || "未命名公司",
     code: row.code || "",
@@ -133,19 +133,22 @@ function normalizeMediaReport(row, payload) {
 }
 
 function sameLikelyEvent(media, official) {
-  if (media.officialCaseKey && media.officialCaseKey === official.id) return true;
-  if (!media.date || !official.date || media.code !== official.code) return false;
-  if (!media.riskTypes.some((type) => official.riskTypes.includes(type))) return false;
-  const gap = Math.abs(new Date(media.date).getTime() - new Date(official.date).getTime());
-  return gap <= 14 * 86400000;
+  return Boolean(media.officialCaseKey && media.officialCaseKey === official.id && media.code === official.code);
 }
 
 export function buildRiskRows(payload = {}) {
-  const official = asArray(payload.cases).map((row) => normalizeOfficialCase(row, payload));
+  const official = asArray(payload.cases).filter((row) => row.case_status !== "已排除")
+    .map((row) => normalizeOfficialCase(row, payload));
   const media = asArray(payload.reports)
     .filter((row) => ["published", "corroborated"].includes(row.publish_status))
     .map((row) => normalizeMediaReport(row, payload))
-    .filter((row) => !official.some((item) => sameLikelyEvent(row, item)));
+    .filter((row) => {
+      const linked = official.find((item) => sameLikelyEvent(row, item));
+      if (!linked) return true;
+      const urls = new Set(linked.documents.map((item) => item.url));
+      linked.documents.push(...row.documents.filter((item) => !urls.has(item.url)));
+      return false;
+    });
   return [...official, ...media].sort((a, b) => (
     b.date.localeCompare(a.date) || a.company.localeCompare(b.company, "zh-CN")
   ));
@@ -172,7 +175,7 @@ export function summarizeRiskRows(rows) {
     official: rows.filter((row) => row.evidenceLevel === "official_verified").length,
     media: rows.filter((row) => row.evidenceLevel === "media_unverified").length,
     companies: new Set(rows.map((row) => row.code).filter(Boolean)).size,
-    loss: rows.filter((row) => row.riskTypes.includes("重大衍生品损失")).length,
+    loss: rows.filter((row) => row.riskTypes.some((type) => type.includes("衍生品损失"))).length,
   };
 }
 
@@ -275,7 +278,7 @@ function renderBrowser() {
 export async function loadPayload() {
   const apiAll = window.HedgeShell.apiAll;
   const [cases, sourceDocuments, documents, evidence, reports, sources] = await Promise.all([
-    apiAll("derivative_risk_cases", { select: "case_key,code,company_name,event_date,first_disclosure_date,risk_type,instruments,underlyings,summary,amount,currency,unit,regulatory_action,outcome,case_status", order: "event_date.desc.nullslast,case_key.asc" }),
+    apiAll("derivative_risk_cases", { select: "case_key,code,company_name,event_date,first_disclosure_date,risk_type,instruments,underlyings,summary,amount,currency,unit,regulatory_action,outcome,case_status,need_review", order: "event_date.desc.nullslast,case_key.asc" }),
     apiAll("risk_source_documents", { select: "source_doc_id,source_org,source_type,title,publish_date,document_url", status: "eq.extracted", order: "publish_date.desc.nullslast,source_doc_id.asc" }),
     apiAll("risk_case_documents", { select: "case_key,source_doc_id,relation_type", order: "case_key.asc,source_doc_id.asc" }),
     apiAll("risk_case_evidence", { select: "id,case_key,source_doc_id,field,page,quote,extracted_value,source_url,quote_verified,value_verified", order: "case_key.asc,id.asc" }),

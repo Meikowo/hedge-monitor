@@ -27,7 +27,7 @@ async function rows(table, params = {}) {
 
 const startedAt = Date.now();
 const [cases, sourceDocuments, documents, evidence, reports, sources] = await Promise.all([
-  rows("derivative_risk_cases", { select: "case_key,code,company_name,event_date,first_disclosure_date,risk_type,instruments,underlyings,summary,amount,currency,unit,regulatory_action,outcome,case_status" }),
+  rows("derivative_risk_cases", { select: "case_key,code,company_name,event_date,first_disclosure_date,risk_type,instruments,underlyings,summary,amount,currency,unit,regulatory_action,outcome,case_status,need_review" }),
   rows("risk_source_documents", { select: "source_doc_id,source_org,source_type,title,publish_date,document_url", status: "eq.extracted" }),
   rows("risk_case_documents", { select: "case_key,source_doc_id,relation_type" }),
   rows("risk_case_evidence", { select: "id,case_key,source_doc_id,field,page,quote,extracted_value,source_url,quote_verified,value_verified" }),
@@ -37,8 +37,11 @@ const [cases, sourceDocuments, documents, evidence, reports, sources] = await Pr
 
 assert.ok(Date.now() - startedAt < 60000, "risk bootstrap exceeded 60 seconds");
 assert.ok(cases.length >= 3, "expected at least three verified official risk cases");
+assert.ok(cases.every((row) => row.case_status !== "已排除"), "withdrawn cases must not be public");
+assert.ok(evidence.every((row) => cases.some((item) => item.case_key === row.case_key)), "withdrawn case evidence must not be public");
 assert.ok(cases.every((row) => documents.some((item) => item.case_key === row.case_key)), "every official case needs a source relation");
-assert.ok(cases.every((row) => evidence.some((item) => item.case_key === row.case_key && item.quote_verified === true && item.value_verified === true)), "every official case needs verified evidence");
+assert.ok(cases.every((row) => evidence.some((item) => item.case_key === row.case_key && item.quote_verified === true)), "every official case needs a verified quotation");
+assert.ok(cases.filter((row) => row.amount !== null).every((row) => evidence.some((item) => item.case_key === row.case_key && item.value_verified === true)), "published amounts need verified values; unknown amounts remain null");
 assert.ok(documents.every((row) => sourceDocuments.some((item) => item.source_doc_id === row.source_doc_id)), "official case relation points to a missing source document");
 assert.ok(reports.length > 0, "expected at least one published media risk record");
 assert.ok(reports.every((row) => ["published", "corroborated"].includes(row.publish_status)));

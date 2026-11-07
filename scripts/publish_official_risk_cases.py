@@ -10,6 +10,11 @@ import re
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable
 
+try:
+    from scripts.risk_quality import offset_only_loss, same_event_text
+except ModuleNotFoundError:
+    from risk_quality import offset_only_loss, same_event_text
+
 
 ALLOWED_ROLES = {"进展", "风险提示"}
 DERIVATIVE_TERMS = (
@@ -62,33 +67,46 @@ def normalized_quote_in_text(quote: str, text: str) -> bool:
     return bool(needle) and needle in haystack
 
 
-def find_verified_quote(model_quote: str, pdf_text: str) -> str | None:
-    """Locate and return the actual PDF sentence supporting a model excerpt."""
-    flat = re.sub(r"\s+", " ", pdf_text).strip()
-    anchors = sorted(
-        (term for term in ACTUAL_LOSS_TERMS if term in model_quote),
-        key=len,
-        reverse=True,
-    )
-    anchors.extend(re.findall(r"[0-9][0-9,，]*(?:\.[0-9]+)?", model_quote))
-    match = None
-    for anchor in anchors:
-        pattern = r"\s*".join(re.escape(char) for char in anchor)
-        match = re.search(pattern, flat)
-        if match:
-            break
-    if match is None:
-        return None
+def derivative_loss_clauses(text: str) -> list[str]:
+    clauses = re.split(r'[，,](?!\d{3}(?:\D|$))', re.sub(r'\s+', '', text))
+    return [clause for clause in clauses
+            if any(term in clause for term in DERIVATIVE_TERMS)
+            and any(term in clause for term in ACTUAL_LOSS_TERMS)]
 
-    previous = max(flat.rfind("。", 0, match.start()), flat.rfind("；", 0, match.start()))
-    start = previous + 1 if previous >= 0 else max(0, match.start() - 220)
-    endings = [position for position in (
-        flat.find("。", match.end()),
-        flat.find("；", match.end()),
-    ) if position >= 0]
-    end = min(endings) + 1 if endings else min(len(flat), match.end() + 260)
-    quote = _clean_text(flat[start:end]).strip(" ，,;；")
-    return quote if normalized_quote_in_text(quote, pdf_text) else None
+
+def find_verified_quote(model_quote: str, pdf_text: str) -> str | None:
+    """Require a unique supporting sentence, never a first keyword/number hit."""
+    def canonical(value):
+        return _match_text(value).replace('归母净利润', '归属于上市公司股东净利润').replace('经审计的', '经审计')
+    def numbers(value):
+        return set(re.findall(r'(?<!\d)\d+(?:\.\d+)?(?!\d)',
+                             re.sub(r'[,，\s]', '', value)))
+    needle = canonical(model_quote)
+    if not needle:
+        return None
+    wanted_numbers = numbers(model_quote)
+    wanted_business = {term for term in DERIVATIVE_TERMS if term in model_quote}
+    matches = []
+    for sentence in re.split(r'[。；\f]', pdf_text):
+        quote = _clean_text(sentence)
+        if not quote:
+            continue
+        exact = needle in canonical(quote)
+        # Shortened model wording needs *all* numbers, a loss phrase and the
+        # same business. Missing numeric facts cannot be verified by keywords.
+        clauses = re.split(r'[，,](?!\d{3}(?:\D|$))', re.sub(r'\s+', '', quote))
+        loss_bound = any(
+            any(term in clause and term in re.sub(r'\s+', '', model_quote) for term in ACTUAL_LOSS_TERMS)
+            and any(term in clause for term in (wanted_business or DERIVATIVE_TERMS))
+            and (extract_loss_amount(model_quote) is None
+                 or extract_loss_amount(clause) == extract_loss_amount(model_quote))
+            for clause in clauses
+        )
+        supported = bool(wanted_numbers) and wanted_numbers <= numbers(quote) and loss_bound
+        has_business = any(term in re.sub(r'\s+', '', quote) for term in DERIVATIVE_TERMS)
+        if (exact and (not has_business or derivative_loss_clauses(quote))) or supported:
+            matches.append(quote)
+    return matches[0] if len(matches) == 1 else None
 
 
 def _loss_evidence(row: dict[str, Any]) -> list[dict[str, Any]]:
@@ -97,9 +115,10 @@ def _loss_evidence(row: dict[str, Any]) -> list[dict[str, Any]]:
         if not isinstance(item, dict):
             continue
         quote = _clean_text(item.get("quote"))
-        if not quote or any(term in quote for term in NO_LOSS_TERMS):
+        semantic_quote = re.sub(r'\s+', '', quote)
+        if not quote or any(term in semantic_quote for term in NO_LOSS_TERMS):
             continue
-        if any(term in quote for term in ACTUAL_LOSS_TERMS):
+        if any(term in semantic_quote for term in ACTUAL_LOSS_TERMS):
             matches.append(item)
     return matches
 
@@ -115,6 +134,8 @@ def assess_official_candidate(row: dict[str, Any]) -> CandidateDecision:
         return CandidateDecision(False, "没有已发生损失的官方引文")
     selected = evidence[0]
     quote = _clean_text(selected.get("quote"))
+    if offset_only_loss(quote + '。' + _clean_text(row.get('summary'))):
+        return CandidateDecision(False, "仅单边损失且披露抵补，未见独立风险后果")
     combined = " ".join([
         _clean_text(row.get("title")),
         _clean_text(row.get("summary")),
@@ -176,11 +197,28 @@ def build_official_bundle(row: dict[str, Any], *, verified_text: str) -> Officia
     official_quote = find_verified_quote(decision.loss_quote, verified_text)
     if not official_quote:
         raise ValueError("损失引文未能在官方 PDF 原文中回验")
+    sentences = re.split(r'[。；\f]', verified_text)
+    position = next((i for i, text in enumerate(sentences)
+                     if normalized_quote_in_text(official_quote, text)), None)
+    if position is not None:
+        context = '。'.join(sentences[max(0, position - 1):position + 3])
+        if offset_only_loss(re.sub(r'\s+', '', context)):
+            raise ValueError("官方原文相邻披露包含抵补，未见独立风险后果")
+    confirmed = assess_official_candidate({**row, 'evidence': [{'quote': official_quote}]})
+    if not confirmed.accepted:
+        raise ValueError(confirmed.reason)
+    pages = verified_text.split('\f')
+    matching_pages = [i + 1 for i, page in enumerate(pages)
+                      if normalized_quote_in_text(official_quote, page)]
+    verified_page = matching_pages[0] if len(pages) > 1 and len(matching_pages) == 1 else None
 
     now = dt.datetime.now(dt.timezone.utc).isoformat()
     source_doc_id = f"cninfo:{row['ann_id']}"
     case_key = _case_key(row)
-    amount = extract_loss_amount(official_quote)
+    bound_clauses = derivative_loss_clauses(official_quote)
+    bound_amounts = {extract_loss_amount(clause) for clause in bound_clauses}
+    bound_amounts.discard(None)
+    amount = (next(iter(bound_amounts)) if len(bound_amounts) == 1 else None) if bound_clauses else extract_loss_amount(official_quote)
     combined = " ".join((
         _clean_text(row.get("title")),
         _clean_text(row.get("summary")),
@@ -216,7 +254,7 @@ def build_official_bundle(row: dict[str, Any], *, verified_text: str) -> Officia
         "company_name": row.get("name"),
         "event_date": str(row["ann_date"])[:10],
         "first_disclosure_date": str(row["ann_date"])[:10],
-        "risk_type": RISK_TYPE,
+        "risk_type": "衍生品损失披露",
         "instruments": _as_list(row.get("instruments")),
         "underlyings": _as_list(row.get("underlyings")),
         "summary": _clean_text(row.get("summary"))[:300] or official_quote[:300],
@@ -225,11 +263,11 @@ def build_official_bundle(row: dict[str, Any], *, verified_text: str) -> Officia
         "unit": "万元" if amount is not None else None,
         "regulatory_action": "未见监管措施",
         "outcome": "待后续公告或定期报告确认",
-        "case_status": "进行中",
-        "confidence": max(float(row.get("confidence") or 0), 0.9),
+        "case_status": "待复核",
+        "confidence": float(row.get("confidence") or 0),
         "need_review": True,
         "model": "existing-announcement-extraction",
-        "prompt_version": "risk-official-v1",
+        "prompt_version": "risk-official-v2",
         "extracted_at": now,
     }
     relation = {
@@ -237,22 +275,25 @@ def build_official_bundle(row: dict[str, Any], *, verified_text: str) -> Officia
         "source_doc_id": source_doc_id,
         "relation_type": "supporting",
     }
-    extracted_value = (
-        f"{amount:g}万元人民币" if amount is not None
-        else "达到净利润10%且绝对金额超过1000万元的披露标准"
-    )
+    threshold_quote = re.sub(r'\s+', '', official_quote)
+    threshold = (not re.search(r'(?:未|不|没有|尚未).{0,8}(?:达到|超过)', threshold_quote)
+                 and re.search(r'亏损.{0,20}(?:已达到|达到了|已超过)', threshold_quote) is not None
+                 and '10%' in threshold_quote and '净利润' in threshold_quote
+                 and any(term in threshold_quote for term in ('超过一千万元', '超过1000万元', '超过1,000万元')))
+    extracted_value = f"{amount:g}万元人民币" if amount is not None else (
+        "达到净利润10%且绝对金额超过1000万元的披露标准" if threshold else None)
     evidence = [{
         "case_key": case_key,
         "source_doc_id": source_doc_id,
         "field": "loss",
-        "page": decision.loss_page,
+        "page": verified_page,
         "paragraph": None,
         "quote": official_quote,
         "extracted_value": extracted_value,
         "source_url": row["pdf_url"],
         "quote_verified": True,
-        "value_verified": True,
-        "confidence": max(float(row.get("confidence") or 0), 0.9),
+        "value_verified": extracted_value is not None,
+        "confidence": float(row.get("confidence") or 0),
     }]
     return OfficialBundle(source=source, case=case, relation=relation, evidence=evidence)
 
@@ -293,7 +334,9 @@ def _matching_media(bundle: OfficialBundle, reports: Iterable[dict[str, Any]]) -
             media_date = dt.date.fromisoformat(str(report.get("event_date"))[:10])
         except ValueError:
             continue
-        if abs((media_date - event_date).days) <= 14:
+        if abs((media_date - event_date).days) <= 14 and same_event_text(
+            report.get('summary', ''), bundle.case.get('summary', '')
+        ):
             matches.append(report)
     return matches
 
@@ -360,7 +403,7 @@ def fetch_pdf_text(url: str) -> str:
         raise ValueError("official PDF exceeds 30 MB")
     pdf = fitz.open(stream=response.content, filetype="pdf")
     try:
-        return "\n".join(page.get_text("text") for page in pdf)
+        return "\f".join(page.get_text("text") for page in pdf)
     finally:
         pdf.close()
 
@@ -453,7 +496,7 @@ def main() -> None:
     )
     media_reports = sb_select(
         "risk_media_reports",
-        {"select": "media_key,code,event_date,risk_type,publish_status"},
+        {"select": "media_key,code,event_date,risk_type,publish_status,summary"},
         paginate=True,
     )
     result = persist_bundles(

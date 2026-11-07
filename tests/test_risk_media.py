@@ -225,6 +225,8 @@ class RiskMediaWorkflowTest(unittest.TestCase):
                 ".github/workflows/risk-media.yml",
                 "scripts/fetch_risk_media_leads.py",
                 "scripts/publish_risk_media_reports.py",
+                "scripts/risk_quality.py",
+                "tests/test_risk_quality_regressions.py",
                 "config/risk_media_queries.yml",
                 "config/risk_media_publishers.yml",
                 "db/008_risk_media_public.sql",
