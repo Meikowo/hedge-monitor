@@ -471,7 +471,14 @@ class PublicationGroupingTest(unittest.TestCase):
 
         def fake_select(table, params, paginate=False):
             if table == "risk_media_leads":
-                return [copy.deepcopy(self.lead)]
+                return [copy.deepcopy(self.lead),
+                        self.lead | {"lead_key":"stale", "title":"比亚迪期货累计亏损5000万元",
+                                     "snippet":"江特电机（002176.SZ）预告季度业绩。"},
+                        self.lead | {"lead_key":"foreign", "title":"江特电机发布计划",
+                                     "snippet":"鹏辉能源期货累计亏损5000万元。"}]
+            if table == "companies":
+                return [{"code":"002176","name":"江特电机"},{"code":"002594","name":"比亚迪"},
+                        {"code":"300438","name":"鹏辉能源"}]
             if table == "risk_media_reports":
                 return []
             raise AssertionError(f"unexpected table {table}")
@@ -493,6 +500,7 @@ class PublicationGroupingTest(unittest.TestCase):
             log=lambda message: None,
         )
         self.assertEqual(len(dry_batch.reports), 1)
+        self.assertEqual(set(dry_batch.rejections), {"stale","foreign"})
         self.assertEqual(writes, [])
         self.assertTrue(any(name == "risk_media_public_preview" for name, _ in snapshots))
 

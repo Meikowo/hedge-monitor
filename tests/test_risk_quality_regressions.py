@@ -42,6 +42,23 @@ class RiskQualityRegressionTest(unittest.TestCase):
                                  [{'code': '000065', 'name': '北方国际'}])
         self.assertFalse(matched[0].get('code'))
 
+    def test_recommended_article_ticker_cannot_override_title(self):
+        wrong = self.lead(code='300054', company_name='鼎龙股份',
+                          title='鹏辉能源：商品期货业务累计亏损8616.60万元',
+                          snippet='推荐阅读：鼎龙股份（300054.SZ）预告季度盈利')
+        self.assertFalse(company_identity_present(wrong))
+        self.assertTrue(company_identity_present(wrong | {'code':'300438','company_name':'鹏辉能源'}))
+
+    def test_recommended_article_cannot_supply_loss_evidence(self):
+        lead = self.lead(code='300438', company_name='鹏辉能源', title='鹏辉能源发布业务计划',
+                         snippet='本期未开展业务。相关推荐：其他公司期货累计亏损5000万元。')
+        self.assertIsNotNone(publication_rejection_reason(lead,load_publisher_policy()))
+
+    def test_other_issuer_code_in_loss_sentence_is_rejected(self):
+        lead = self.lead(code='300054',company_name='鼎龙股份',title='鼎龙股份发布业绩',
+                         snippet='鹏辉能源（300438.SZ）期货累计亏损5000万元。')
+        self.assertIsNotNone(publication_rejection_reason(lead, load_publisher_policy()))
+
     def test_plain_amount_is_not_stock_code(self):
         lead = self.lead(code='300791', company_name='仙乐健康', title='某公司交易数据',
                          snippet='期货亏损300791元。')

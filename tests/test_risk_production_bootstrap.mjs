@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { buildRiskRows } from "../web/risk.js";
+import { buildRiskRows, loadAnnualDisclosures } from "../web/risk.js";
 
 const configSource = fs.readFileSync(new URL("../web/config.js", import.meta.url), "utf8");
 const configValue = (name) => {
@@ -55,4 +55,7 @@ for (const privateTable of ["risk_media_leads", "risk_media_backfill_windows"]) 
   assert.ok([401, 403].includes(response.status), `${privateTable} unexpectedly exposed with status ${response.status}`);
 }
 
-console.log(`risk bootstrap ok: ${cases.length} official, ${reports.length} media, ${sources.length} sources in ${Date.now() - startedAt} ms`);
+const annual = await loadAnnualDisclosures(rows);
+assert.ok(annual.some(f => f.report.code === "688223" && f.report.report_period === "2025FY"
+  && Number(f.value) === -3474.88 && f.page === 44 && f.unit === "万元"));
+console.log(`risk bootstrap ok: ${cases.length} official, ${reports.length} media, ${sources.length} sources; annual disclosures: ${annual.length} items, ${new Set(annual.map(f=>f.report.code)).size} companies in ${Date.now() - startedAt} ms`);

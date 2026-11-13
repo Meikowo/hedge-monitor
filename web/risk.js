@@ -200,6 +200,71 @@ const browserState = {
   filters: { search: "", year: "all", riskType: "all", source: "all", status: "all", evidence: "all" },
 };
 
+// Annual disclosures are facts, not case rows. The signed original values must
+// never be summed across units, reports, or whole-report and business scopes.
+export function annualDisclosures(facts) {
+  return asArray(facts).filter((f) => f.periodic_reports?.report_type === "annual"
+    && f.periodic_reports.status === "extracted" && f.metric_type === "reported_derivative_comprehensive_pnl"
+    && f.value_origin === "reported" && f.time_basis === "period" && f.value_verified === true
+    && f.quote_verified === true && Number(f.value) < 0 && Number.isFinite(Number(f.value))
+    && Number.isInteger(f.page) && f.page > 0 && f.raw_text?.trim() && f.periodic_reports.pdf_url)
+    .map(f => ({...f, report:f.periodic_reports, label:[f.scope, f.underlying].filter(Boolean).join("／")
+      || (f.fact_level === "report" ? "报告整体" : "范围未细分")}))
+    .sort((a,b) => b.report.report_period.localeCompare(a.report.report_period)
+      || a.report.code.localeCompare(b.report.code) || a.report_id.localeCompare(b.report_id) || a.id - b.id);
+}
+
+export function annualDisclosuresCsv(rows) {
+  const cells = [["报告期","代码","公司","报告名称","披露日期","披露范围","披露金额","币种","单位","页码","原文","来源链接"],
+    ...rows.map(f => [f.report.report_period,f.report.code,f.report.name,f.report.title,f.report.publish_date,
+      f.label,Number(f.value),f.currency,f.unit,f.page,f.raw_text,f.report.pdf_url])];
+  return "\uFEFF" + cells.map(row => row.map(v => typeof v === "number" ? String(v) : csvCell(v)).join(",")).join("\r\n");
+}
+
+export async function loadAnnualDisclosures(apiAll) {
+  const facts = await apiAll("periodic_metric_items", {
+    select:"id,report_id,metric_type,scope,underlying,fact_level,value,currency,unit,time_basis,value_origin,value_verified,quote_verified,page,raw_text,periodic_reports!inner(code,name,title,report_period,publish_date,pdf_url,report_type,status)",
+    metric_type:"eq.reported_derivative_comprehensive_pnl", value:"lt.0", time_basis:"eq.period",
+    value_origin:"eq.reported",value_verified:"eq.true",quote_verified:"eq.true",
+    "periodic_reports.report_type":"eq.annual","periodic_reports.status":"eq.extracted",order:"id.asc",
+  });
+  return annualDisclosures(facts);
+}
+
+let annualRows = null, annualRequest = null;
+function visibleDisclosures() {
+  const term = document.querySelector("#annual-loss-search").value.trim().toLowerCase();
+  return (annualRows || []).filter(f => [f.report.code,f.report.name,f.report.report_period,f.label]
+    .join(" ").toLowerCase().includes(term));
+}
+function renderAnnual() {
+  if (!annualRows) return;
+  const rows = visibleDisclosures();
+  document.querySelector("#annual-loss-status").textContent =
+    `${new Set(rows.map(f=>f.report.code)).size} 家公司 · ${rows.length} 项负值披露（不等于已实现亏损）`;
+  document.querySelector("#annual-loss-table").hidden = !rows.length;
+  document.querySelector("#annual-loss-export").disabled = !rows.length;
+  document.querySelector("#annual-loss-body").innerHTML = rows.map(f => {
+    const r = f.report, h = escapeHtml;
+    const url = window.HedgeShell.safeExternalUrl(r.pdf_url);
+    return `<tr><td data-label="报告期／公司"><strong>${h(r.name)}</strong><small class="cell-secondary">${h(r.code)} · ${h(r.report_period)}</small></td>
+      <td data-label="披露范围">${h(f.label)}</td><td data-label="披露金额">${h(displayAmount({amount:f.value,currency:f.currency,unit:f.unit}))}</td>
+      <td data-label="年报原文">${h(f.raw_text)}</td><td data-label="证据">${url ? `<a href="${h(url.split("#")[0])}#page=${f.page}" target="_blank" rel="noopener noreferrer">第 ${f.page} 页 ↗</a>` : `第 ${f.page} 页`}</td></tr>`;
+  }).join("");
+}
+async function ensureAnnual() {
+  if (annualRows) return renderAnnual();
+  if (annualRequest) return annualRequest;
+  document.querySelector("#annual-loss-status").textContent = "正在读取已核验的年报披露…";
+  annualRequest = loadAnnualDisclosures(window.HedgeShell.apiAll).then(rows => {
+    annualRows = rows;
+    renderAnnual();
+  }).catch(() => {
+    document.querySelector("#annual-loss-status").textContent = "年报读取失败，可收起后重新展开。";
+  }).finally(() => { annualRequest = null; });
+  return annualRequest;
+}
+
 function escapeHtml(value) {
   if (typeof window !== "undefined" && window.HedgeShell?.escapeHtml) return window.HedgeShell.escapeHtml(value);
   return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#039;");
@@ -321,12 +386,24 @@ export async function activate() {
 }
 
 export async function refresh() {
+  if (annualRequest) await annualRequest;
+  annualRows = null;
+  document.querySelector("#annual-loss-body").replaceChildren();
+  document.querySelector("#annual-loss-table").hidden = true;
+  document.querySelector("#annual-loss-export").disabled = true;
+  if (document.querySelector("#annual-loss-panel").open) void ensureAnnual();
   browserState.payload = null;
   browserState.rows = [];
   return activate();
 }
 
 function bindBrowserEvents() {
+  document.querySelector("#annual-loss-panel")?.addEventListener("toggle", e => { if (e.target.open) void ensureAnnual(); });
+  document.querySelector("#annual-loss-search")?.addEventListener("input", renderAnnual);
+  document.querySelector("#annual-loss-export")?.addEventListener("click", () => {
+    const rows = visibleDisclosures();
+    if (rows.length) downloadCsv(annualDisclosuresCsv(rows), "annual-loss-disclosures");
+  });
   const bindings = [
     ["#risk-search", "input", "search"],
     ["#risk-year-filter", "change", "year"],
@@ -347,17 +424,21 @@ function bindBrowserEvents() {
   document.querySelector("#risk-export-button")?.addEventListener("click", () => {
     const rows = filterRiskRows(browserState.rows, browserState.filters);
     if (!rows.length) return window.HedgeShell.showToast("当前筛选没有可导出的风险记录");
-    const blob = new Blob([riskRowsToCsv(rows)], { type: "text/csv;charset=utf-8" });
+    downloadCsv(riskRowsToCsv(rows), "hedge-risk-cases");
+    window.HedgeShell.showToast(`已导出 ${rows.length.toLocaleString("zh-CN")} 条风险记录`);
+  });
+}
+
+function downloadCsv(csv, name) {
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
     const href = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = href;
-    link.download = `hedge-risk-cases-${new Date().toISOString().slice(0, 10)}.csv`;
+    link.download = `${name}-${new Date().toISOString().slice(0, 10)}.csv`;
     document.body.appendChild(link);
     link.click();
     link.remove();
     URL.revokeObjectURL(href);
-    window.HedgeShell.showToast(`已导出 ${rows.length.toLocaleString("zh-CN")} 条风险记录`);
-  });
 }
 
 if (typeof window !== "undefined" && typeof document !== "undefined") {

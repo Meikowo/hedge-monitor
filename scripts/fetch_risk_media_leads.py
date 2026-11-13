@@ -161,13 +161,18 @@ def _is_actual_event(text: str) -> bool:
     return any(pattern.search(text) for pattern in ACTUAL_EVENT_PATTERNS)
 
 
+def article_snippet(snippet: str) -> str:
+    """Exclude sidebar/recommendation text from both issuer and fact matching."""
+    return re.split(r"推荐阅读[：:]?|相关推荐[：:]?|相关资讯[：:]", snippet, maxsplit=1)[0]
+
+
 def relevant_contexts(title: str, snippet: str) -> list[str]:
     """仅保留同一局部语境中的已发生衍生品风险，避免跨段拼词。"""
     contexts: list[str] = []
     title = title.strip()
     segments = [title] + [
         segment.strip()
-        for segment in re.split(r"[。！？；\n]+", snippet)
+        for segment in re.split(r"[。！？；\n]+", article_snippet(snippet))
         if segment.strip()
     ]
     for index, segment in enumerate(segments):
@@ -255,44 +260,49 @@ def merge_leads(rows: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     return [merged[key] for key in order]
 
 
-def match_companies(
-    rows: Iterable[dict[str, Any]],
-    companies: Iterable[dict[str, Any]],
-) -> list[dict[str, Any]]:
+def issuer_resolver(companies: Iterable[dict[str, Any]]):
     try:
         from scripts.risk_quality import explicit_stock_codes, company_name_present
     except ModuleNotFoundError:
         from risk_quality import explicit_stock_codes, company_name_present
     candidates: list[tuple[str, str]] = []
+    names_by_code: dict[str, str] = {}
     for company in companies:
         code = str(company.get("code") or "").strip()
+        if code:
+            names_by_code[code] = str(company.get("name") or company.get("full_name") or company.get("company_name") or "").strip()
         for field in ("full_name", "name", "company_name"):
             name = str(company.get(field) or "").strip()
-            if code and len(name) >= 4:
+            if code and len(name) >= 3:
                 candidates.append((name, code))
     candidates.sort(key=lambda item: len(item[0]), reverse=True)
 
+    def identify(text: str, *, headline: bool = False):
+        codes = explicit_stock_codes(text)
+        named = [(name, code) for name, code in candidates if name in text and
+                 (company_name_present(name, text) or (headline and len(name) == 3
+                  and re.match(r"^(?:\[.*?\]\s*)?" + re.escape(name), text)))]
+        # Ignore nested shorter aliases, but never guess between multiple issuers.
+        distinct = {code for name, code in named if not any(name != other and name in other for other, _ in named)}
+        signals = codes | distinct
+        code = next(iter(signals)) if len(signals) == 1 else None
+        return bool(signals), code if names_by_code.get(code) else None
+
+    return identify, names_by_code
+
+
+def match_companies(
+    rows: Iterable[dict[str, Any]], companies: Iterable[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    identify, names_by_code = issuer_resolver(companies)
     out: list[dict[str, Any]] = []
     for row in rows:
         clean = dict(row)
-        text = f"{clean.get('title') or ''}\n{clean.get('snippet') or ''}"
-        codes = explicit_stock_codes(text)
-        matched_name = None
-        matched_code = next(iter(codes)) if len(codes) == 1 else None
-        if matched_code:
-            for name, code in candidates:
-                if code == matched_code:
-                    matched_name = name
-                    break
-        if not matched_code:
-            for name, code in candidates:
-                if company_name_present(name, text):
-                    matched_name, matched_code = name, code
-                    break
-        if matched_code:
-            clean["code"] = matched_code
-            clean["company_name"] = matched_name
-            clean["status"] = "matched"
+        headline_signal, matched_code = identify(str(clean.get("title") or ""), headline=True)
+        if not headline_signal:
+            _, matched_code = identify(article_snippet(str(clean.get("snippet") or "")))
+        clean.update(code=matched_code, company_name=names_by_code.get(matched_code),
+                     status="matched" if matched_code else "new")
         out.append(clean)
     return out
 

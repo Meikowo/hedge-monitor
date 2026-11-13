@@ -50,6 +50,12 @@ def validate_write_limits(write: bool, max_results: int) -> None:
         )
 
 
+def retryable_identity_failure(row: dict[str, Any]) -> bool:
+    error = str(row.get("last_error") or "")
+    return (row.get("status") == "failed" and row.get("attempts") == MAX_ATTEMPTS
+            and "23503" in error and "risk_media_leads_code_fkey" in error)
+
+
 def make_window_key(query_key: str, start: str, end: str) -> str:
     return f"{query_key}|{start}|{end}"
 
@@ -142,6 +148,15 @@ def select_windows(
         row["window_key"],
     ))
     return same_year[: min(MAX_WINDOWS_PER_RUN, max(1, limit))]
+
+
+def exhausted_window(row: dict[str, Any], now: dt.datetime) -> bool:
+    if int(row.get("attempts") or 0) < MAX_ATTEMPTS:
+        return False
+    if row.get("status") == "running":
+        started = _parse_timestamp(row.get("started_at"))
+        return started is None or now - started >= STALE_AFTER
+    return row.get("status") == "failed"
 
 
 def window_outcome(
@@ -256,14 +271,28 @@ def main() -> None:
         terminal = sb_select(
             "risk_media_backfill_windows",
             {
-                "select": "window_key",
-                "status": "eq.failed",
+                "select": "window_key,status,attempts,last_error,started_at",
+                "status": "in.(failed,running)",
                 "attempts": f"gte.{MAX_ATTEMPTS}",
-                "limit": 1,
+                "and": f"(calendar_year.gte.{args.start_year},calendar_year.lte.{args.end_year})",
+                "order": "window_key.asc",
             },
+            paginate=True,
         )
-        if terminal:
-            raise RuntimeError("No eligible windows remain, but terminal failures need review")
+        terminal = [w for w in terminal if exhausted_window(w, now)]
+        for window in [w for w in terminal if retryable_identity_failure(w)][:window_limit]:
+            # Keep attempts, errors and credits. A fourth failed attempt cannot loop.
+            sb_update("risk_media_backfill_windows", {
+                "window_key": f"eq.{window['window_key']}", "status": "eq.failed",
+                "attempts": f"eq.{MAX_ATTEMPTS}", "last_error": f"eq.{window['last_error']}",
+            }, {"status": "pending"})
+            log(f"Requeued historical identity failure: {window['window_key']}")
+        if any(retryable_identity_failure(w) for w in terminal):
+            selected = claim_windows(sb_request, args.start_year, args.end_year, window_limit, now)
+        elif terminal:
+            raise RuntimeError("Exhausted historical windows need review: "
+                               + ", ".join(w["window_key"] for w in terminal[:5]))
+    if not selected:
         log("No eligible historical media windows remain")
         return
 

@@ -15,10 +15,10 @@ from urllib.parse import urlsplit
 import yaml
 
 try:
-    from scripts.fetch_risk_media_leads import normalize_url, relevant_contexts
+    from scripts.fetch_risk_media_leads import article_snippet, issuer_resolver, normalize_url, relevant_contexts
     from scripts.risk_quality import explicit_stock_codes, company_name_present, offset_only_loss, same_event_text
 except ModuleNotFoundError:
-    from fetch_risk_media_leads import normalize_url, relevant_contexts
+    from fetch_risk_media_leads import article_snippet, issuer_resolver, normalize_url, relevant_contexts
     from risk_quality import explicit_stock_codes, company_name_present, offset_only_loss, same_event_text
 
 
@@ -138,22 +138,35 @@ def _company_aliases(company_name: str) -> tuple[str, ...]:
 def company_identity_present(lead: dict[str, Any]) -> bool:
     code = str(lead.get("code") or "").strip()
     company_name = str(lead.get("company_name") or "").strip()
-    text = f"{lead.get('title') or ''}\n{lead.get('snippet') or ''}"
+    title = str(lead.get("title") or "")
+    title_codes = explicit_stock_codes(title)
+    if title_codes:
+        return title_codes == {code}
+    aliases = _company_aliases(company_name)
+    if any(company_name_present(alias, title) for alias in aliases) or (
+            len(company_name) == 3 and title.startswith(company_name)):
+        return True
+    snippet = article_snippet(str(lead.get("snippet") or ""))
+    text = f"{title}\n{snippet}"
     explicit_codes = explicit_stock_codes(text)
     if explicit_codes:
-        return code in explicit_codes
-    return any(company_name_present(alias, text) for alias in _company_aliases(company_name))
+        return explicit_codes == {code}
+    return any(company_name_present(alias, text) for alias in aliases)
 
 
 def material_derivative_event_contexts(lead: dict[str, Any]) -> list[str]:
-    if offset_only_loss(f"{lead.get('title') or ''}。{lead.get('snippet') or ''}"):
+    snippet = article_snippet(str(lead.get("snippet") or ""))
+    if offset_only_loss(f"{lead.get('title') or ''}。{snippet}"):
         return []
     contexts = relevant_contexts(
         str(lead.get("title") or ""),
-        str(lead.get("snippet") or ""),
+        snippet,
     )
     accepted: list[str] = []
     for context in contexts:
+        codes = explicit_stock_codes(context)
+        if codes and codes != {str(lead.get("code") or "")}:
+            continue
         compact = re.sub(r"\s+", "", context)
         if not re.search(r"亏损|损失|强平|爆仓|保证金不足|未经授权|超授权|问询函|监管函|处罚|立案|处分|整改", compact):
             continue
@@ -198,7 +211,7 @@ def publication_rejection_reason(
     if publisher_for_domain(host, policy) is None:
         return "来源不在具名媒体白名单"
 
-    if not company_identity_present(lead):
+    if lead.get("_issuer_conflict") or not company_identity_present(lead):
         return "媒体内容与上市公司身份不一致"
 
     contexts = material_derivative_event_contexts(lead)
@@ -504,6 +517,18 @@ def run_publication(
         },
         paginate=True,
     )
+    # Old private records can predate headline-first identification. Check the
+    # subject of the headline AND the actual adverse sentences before publishing.
+    identify, _ = issuer_resolver(sb_select("companies", {"select":"code,name,full_name","order":"code.asc"}, paginate=True))
+    for lead in leads:
+        if not lead.get("code"):
+            continue
+        title = str(lead.get("title") or "")
+        for context in [title, *material_derivative_event_contexts(lead)]:
+            signal, resolved = identify(context, headline=True)
+            if signal and resolved != lead["code"]:
+                lead["_issuer_conflict"] = True
+                break
     batch = publish_candidates(leads, existing_reports, policy)
 
     report_by_key = {row["media_key"]: row for row in batch.reports}

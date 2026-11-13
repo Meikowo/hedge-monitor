@@ -147,7 +147,24 @@ class TavilyMediaCollectorTest(unittest.TestCase):
         self.assertEqual([lead["url"] for lead in leads], ["https://news.example.com/actual"])
         self.assertIn("matched_contexts", leads[0]["raw_metadata"])
 
-    def test_company_match_prefers_longest_exact_name(self):
+    def test_explicit_unknown_ticker_never_enters_leads_foreign_key(self):
+        rows = [{"title": "证券代码：624496", "status": "new"}]
+        row = load_collector().match_companies(rows, [{"code": "300438", "name": "鹏辉能源"}])[0]
+        self.assertIsNone(row.get("code"))
+        self.assertEqual(row["status"], "new")
+
+    def test_issuer_in_headline_beats_unrelated_news_in_snippet(self):
+        row = {"title": "鹏辉能源：商品期货套期保值业务进展",
+               "snippet": "相关资讯：鼎龙股份（300054.SZ）发布另一公告", "status": "new"}
+        issuers = [{"code": "300054", "name": "鼎龙股份"}, {"code": "300438", "name": "鹏辉能源"}]
+        self.assertEqual(load_collector().match_companies([row], issuers)[0]["code"], "300438")
+
+    def test_three_character_headline_issuer_beats_other_body_ticker(self):
+        issuers = [{"code":"002594","name":"比亚迪"}, {"code":"300054","name":"鼎龙股份"}]
+        lead = {"title":"比亚迪期货套保情况","snippet":"鼎龙股份（300054.SZ）另有季度业绩更新。"}
+        self.assertEqual(load_collector().match_companies([lead], issuers)[0]["code"], "002594")
+
+    def test_longest_registered_name_wins_when_names_are_nested(self):
         collector = load_collector()
         rows = [{
             "title": "上海测试股份有限公司期货套保发生亏损",

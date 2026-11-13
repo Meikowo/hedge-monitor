@@ -127,6 +127,24 @@ class BackfillWindowTest(unittest.TestCase):
 
 
 class BackfillSchemaTest(unittest.TestCase):
+    def test_exhausted_stale_claim_is_reported_but_never_reclaimed(self):
+        worker = load_backfill()
+        now = dt.datetime.now(dt.timezone.utc)
+        row = dict(status="running",attempts=4,started_at=(now-worker.STALE_AFTER).isoformat())
+        terminal = getattr(worker,"exhausted_window",lambda *_: False)
+        self.assertTrue(terminal(row,now))
+        self.assertFalse(terminal(row | {"started_at":now.isoformat()},now))
+        self.assertFalse(worker.retryable_identity_failure(row))
+        self.assertEqual(worker.select_windows([row],now=now,limit=1),[])
+
+    def test_only_exhausted_media_code_fk_is_retried_once(self):
+        decide = getattr(load_backfill(), "retryable_identity_failure", lambda row: False)
+        row = dict(status="failed", attempts=3, last_error='PostgREST 409: {"code":"23503","message":"violates foreign key constraint \\"risk_media_leads_code_fkey\\""}')
+        self.assertTrue(decide(row))
+        for change in (dict(status="running"), dict(attempts=4), dict(last_error="HTTP 429"),
+                       dict(last_error='23503 other_table_fkey')):
+            self.assertFalse(decide(row | change))
+
     def test_window_queue_is_private_and_indexed_for_pending_work(self):
         migration = ROOT / "db" / "007_risk_media_backfill.sql"
         self.assertTrue(migration.exists(), "risk media backfill migration is missing")

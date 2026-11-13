@@ -10,7 +10,7 @@
     <script src="config.js?v=20260811-1"></script>
     <script src="app.js?v=20260811-1" defer></script>
     <script type="module" src="periodic.js?v=20260811-1"></script>
-    <script type="module" src="risk.js?v=20261105-1"></script>
+    <script type="module" src="risk.js?v=20261113-1"></script>
   </head>
   <body>
     <div class="app-shell">
@@ -270,6 +270,18 @@
               <article><span>衍生品损失</span><strong id="risk-loss-count">—</strong><small>按事件计数</small></article>
             </div>
 
+            <details class="risk-panel" id="annual-loss-panel">
+              <summary class="risk-toolbar"><strong>年报损失披露</strong><span>按报告、业务或品种列示 · 不计入风险案例</span></summary>
+              <div class="risk-toolbar">
+                <label class="search-field"><input id="annual-loss-search" type="search" placeholder="搜索公司、代码、年度或业务" aria-label="搜索年报损失披露" /></label>
+                <span id="annual-loss-status" role="status"></span>
+                <button class="button button--secondary" id="annual-loss-export" type="button" disabled>导出当前披露</button>
+              </div>
+              <div class="table-scroll" id="annual-loss-table" hidden><table class="data-table">
+                <thead><tr><th>报告期／公司</th><th>披露范围</th><th>披露金额</th><th>年报原文</th><th>证据</th></tr></thead>
+                <tbody id="annual-loss-body"></tbody>
+              </table></div>
+            </details>
             <div class="risk-panel">
               <div class="risk-filters">
                 <label class="search-field">
