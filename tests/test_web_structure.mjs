@@ -88,3 +88,6 @@ assert.match(risk, /window\.HedgeRisk/);
 assert.match(risk, /Object\.freeze\(\{ activate, refresh \}\)/);
 
 console.log(`web structure ok: ${new Set(referencedIds).size} referenced ids resolved`);
+
+assert.match(html, /<table [^>]*aria-label="风险案例"/);
+assert.match(html, /<table [^>]*aria-label="定期报告风险观察"/);
