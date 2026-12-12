@@ -466,7 +466,25 @@ a { color: inherit; }
 .periodic-status--review { border-color: #e7c879; background: #fff9e8; color: #7a5400; }
 .periodic-evidence-button { appearance: none; padding: 0; border: 0; background: transparent; color: #1d4ed8; font: inherit; cursor: pointer; }
 
-.risk-view { display: grid; gap: 14px; }
+.risk-view, #risk-cases-panel { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); }
+.risk-tabs { display: flex; gap: 20px; border-bottom: 1px solid var(--border); }
+.risk-tabs button {
+  padding: 8px 2px 10px; margin-bottom: -1px; border: 0; border-bottom: 2px solid transparent;
+  background: transparent; color: var(--muted); font-size: 13px; cursor: pointer;
+}
+.risk-tabs button:hover { color: var(--foreground); }
+.risk-tabs button[aria-selected="true"] { color: var(--foreground); border-color: currentColor; font-weight: 650; }
+.risk-report-note { padding: 10px 11px 0; color: var(--muted); font-size: 11px; }
+#annual-loss-panel .risk-toolbar { flex-wrap: wrap; gap: 8px; }
+#annual-loss-kind { height: 32px; padding-inline: 8px; background: var(--surface); border: 1px solid var(--border); border-radius: 5px; }
+#annual-loss-status { margin-right: auto; }
+@media (min-width: 901px) {
+  .risk-disclosures th { position: sticky; top: 0; z-index: 1; background: var(--surface-subtle); }
+  .risk-disclosures th:first-child { width: 15%; }
+  .risk-disclosures th:nth-child(2) { width: 22%; }
+  .risk-disclosures th:nth-child(3) { width: 15%; }
+  .risk-disclosures th:last-child { width: 10%; }
+}
 .risk-summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border: 1px solid var(--border); border-radius: 6px; background: var(--surface); }
 .risk-summary article { min-width: 0; padding: 13px 15px; border-right: 1px solid var(--border); }
 .risk-summary article:last-child { border-right: 0; }

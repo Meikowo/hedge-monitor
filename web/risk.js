@@ -270,7 +270,7 @@ async function ensureAnnual() {
     annualRows = rows;
     renderAnnual();
   }).catch(() => {
-    document.querySelector("#annual-loss-status").textContent = "定期报告读取失败，可收起后重新展开。";
+    document.querySelector("#annual-loss-status").textContent = "定期报告读取失败，请点击本标签重试。";
   }).finally(() => { annualRequest = null; });
   return annualRequest;
 }
@@ -401,14 +401,39 @@ export async function refresh() {
   document.querySelector("#annual-loss-body").replaceChildren();
   document.querySelector("#annual-loss-table").hidden = true;
   document.querySelector("#annual-loss-export").disabled = true;
-  if (document.querySelector("#annual-loss-panel").open) void ensureAnnual();
+  if (!document.querySelector("#annual-loss-panel").hidden) await ensureAnnual();
   browserState.payload = null;
   browserState.rows = [];
   return activate();
 }
 
+export function bindRiskTabs(tabs, getPanel, onReports) {
+  function select(tab) {
+    for (const item of tabs) {
+      const active = item === tab;
+      item.setAttribute("aria-selected", String(active));
+      item.tabIndex = active ? 0 : -1;
+      getPanel(item.getAttribute("aria-controls")).hidden = !active;
+    }
+    if (tab.getAttribute("aria-controls") === "annual-loss-panel") onReports();
+  }
+  tabs.forEach((tab, index) => {
+    tab.addEventListener("click", () => select(tab));
+    tab.addEventListener("keydown", event => {
+      const target = { ArrowLeft: (index + tabs.length - 1) % tabs.length,
+        ArrowRight: (index + 1) % tabs.length, Home: 0, End: tabs.length - 1 }[event.key];
+      if (!Number.isInteger(target)) return;
+      event.preventDefault();
+      tabs[target].focus();
+      select(tabs[target]);
+    });
+  });
+  select(tabs[0]);
+}
+
 function bindBrowserEvents() {
-  document.querySelector("#annual-loss-panel")?.addEventListener("toggle", e => { if (e.target.open) void ensureAnnual(); });
+  bindRiskTabs(document.querySelectorAll(".risk-tabs [role=tab]"), id => document.getElementById(id),
+    () => { if (!annualRows) void ensureAnnual(); });
   document.querySelector("#annual-loss-kind")?.addEventListener("change", renderAnnual);
   document.querySelector("#annual-loss-search")?.addEventListener("input", renderAnnual);
   document.querySelector("#annual-loss-export")?.addEventListener("click", () => {

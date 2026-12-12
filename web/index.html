@@ -6,11 +6,11 @@
     <meta name="theme-color" content="#ffffff" />
     <meta name="description" content="A 股上市公司套期保值事件与公告数据终端" />
     <title>Hedge Monitor · 套保事件</title>
-    <link rel="stylesheet" href="styles.css?v=20260811-1" />
+    <link rel="stylesheet" href="styles.css?v=20261212-2" />
     <script src="config.js?v=20260811-1"></script>
     <script src="app.js?v=20260811-1" defer></script>
     <script type="module" src="periodic.js?v=20260811-1"></script>
-    <script type="module" src="risk.js?v=20261212-1"></script>
+    <script type="module" src="risk.js?v=20261212-2"></script>
   </head>
   <body>
     <div class="app-shell">
@@ -263,74 +263,80 @@
           </section>
 
           <section class="risk-view" id="risk-view" hidden>
-            <div class="risk-summary" aria-label="风险案例数据概览">
-              <article><span>官方案例</span><strong id="risk-official-count">—</strong><small>监管或公司官方证据</small></article>
-              <article><span>媒体线索</span><strong id="risk-media-count">—</strong><small>具名媒体／尚未核实</small></article>
-              <article><span>覆盖公司</span><strong id="risk-company-count">—</strong><small>按股票代码去重</small></article>
-              <article><span>衍生品损失</span><strong id="risk-loss-count">—</strong><small>按事件计数</small></article>
+            <div class="risk-tabs" role="tablist" aria-label="风险监控视图">
+              <button type="button" role="tab" id="risk-cases-tab" aria-controls="risk-cases-panel" aria-selected="true">风险案例</button>
+              <button type="button" role="tab" id="risk-reports-tab" aria-controls="annual-loss-panel" aria-selected="false" tabindex="-1">定期报告风险观察</button>
             </div>
+            <div id="risk-cases-panel" role="tabpanel" aria-labelledby="risk-cases-tab">
+              <div class="risk-summary" aria-label="风险案例数据概览">
+                <article><span>官方案例</span><strong id="risk-official-count">—</strong><small>监管或公司官方证据</small></article>
+                <article><span>媒体线索</span><strong id="risk-media-count">—</strong><small>具名媒体／尚未核实</small></article>
+                <article><span>覆盖公司</span><strong id="risk-company-count">—</strong><small>按股票代码去重</small></article>
+                <article><span>衍生品损失</span><strong id="risk-loss-count">—</strong><small>按事件计数</small></article>
+              </div>
 
-            <details class="risk-panel" id="annual-loss-panel">
-              <summary class="risk-toolbar"><strong>定期报告风险观察</strong><span>年报及半年报 · 单项负损益及期末负债不等于套保失败</span></summary>
+              <div class="risk-panel">
+                <div class="risk-filters">
+                  <label class="search-field">
+                    <span class="search-mark" aria-hidden="true"></span>
+                    <input id="risk-search" type="search" placeholder="搜索公司、代码、风险、工具或品种" autocomplete="off" />
+                  </label>
+                  <label class="select-field"><span>事件年度</span><select id="risk-year-filter"><option value="all">全部</option></select></label>
+                  <label class="select-field"><span>风险类型</span><select id="risk-type-filter"><option value="all">全部</option></select></label>
+                  <label class="select-field"><span>来源</span><select id="risk-source-filter"><option value="all">全部</option></select></label>
+                  <label class="select-field"><span>状态</span><select id="risk-status-filter"><option value="all">全部</option></select></label>
+                  <label class="select-field">
+                    <span>证据层级</span>
+                    <select id="risk-evidence-filter">
+                      <option value="all">全部</option>
+                      <option value="official_verified">官方证据</option>
+                      <option value="media_unverified">媒体报道／未核实</option>
+                    </select>
+                  </label>
+                </div>
+
+                <div class="risk-toolbar">
+                  <div><strong id="risk-result-count">—</strong><span>一行表示一个衍生品风险事件</span></div>
+                  <button class="button button--secondary export-button" id="risk-export-button" type="button">导出当前结果</button>
+                </div>
+
+                <div id="risk-loading" class="state-panel" hidden>
+                  <span class="loader" aria-hidden="true"></span>
+                  <strong>正在读取风险案例数据</strong>
+                  <span>加载官方文档、逐字段证据与已发布媒体记录</span>
+                </div>
+                <div id="risk-error" class="state-panel state-panel--error" hidden>
+                  <strong>风险案例数据暂时无法读取</strong>
+                  <span id="risk-error-message">请稍后重试。</span>
+                </div>
+                <div id="risk-empty" class="state-panel" hidden>
+                  <strong>当前筛选没有风险记录</strong>
+                  <span>官方案例为 0 时会如实显示；媒体记录仅展示通过发布闸门的条目。</span>
+                </div>
+
+                <div id="risk-table-wrap" class="table-scroll risk-table-scroll" hidden>
+                  <table class="data-table risk-table">
+                    <thead><tr>
+                      <th>事件日期</th><th>公司</th><th>风险类型</th><th>工具 / 品种</th>
+                      <th>证据层级</th><th>状态</th><th>来源</th><th>详情</th>
+                    </tr></thead>
+                    <tbody id="risk-body"></tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+            <div class="risk-panel" id="annual-loss-panel" role="tabpanel" aria-labelledby="risk-reports-tab" hidden>
+              <div class="risk-report-note">年报及半年报 · 单项负损益及期末负债不等于套保失败</div>
               <div class="risk-toolbar">
                 <label class="search-field"><input id="annual-loss-search" type="search" placeholder="搜索公司、代码、报告期或业务" aria-label="搜索定期报告风险观察" /></label>
                 <select id="annual-loss-kind" aria-label="披露指标"><option value="">全部指标</option><option value="reported_derivative_comprehensive_pnl">综合损益</option><option value="derivative_fv_change_pnl">公允价值变动损益</option><option value="derivative_disposal_investment_income">处置投资收益</option><option value="derivative_liability_fv">期末衍生金融负债</option></select>
                 <span id="annual-loss-status" role="status"></span>
                 <button class="button button--secondary" id="annual-loss-export" type="button" disabled>导出当前披露</button>
               </div>
-              <div class="table-scroll" id="annual-loss-table" hidden><table class="data-table">
+              <div class="table-scroll risk-table-scroll" id="annual-loss-table" hidden><table class="data-table risk-disclosures">
                 <thead><tr><th>报告期／公司</th><th>披露范围</th><th>披露金额</th><th>报告原文</th><th>证据</th></tr></thead>
                 <tbody id="annual-loss-body"></tbody>
               </table></div>
-            </details>
-            <div class="risk-panel">
-              <div class="risk-filters">
-                <label class="search-field">
-                  <span class="search-mark" aria-hidden="true"></span>
-                  <input id="risk-search" type="search" placeholder="搜索公司、代码、风险、工具或品种" autocomplete="off" />
-                </label>
-                <label class="select-field"><span>事件年度</span><select id="risk-year-filter"><option value="all">全部</option></select></label>
-                <label class="select-field"><span>风险类型</span><select id="risk-type-filter"><option value="all">全部</option></select></label>
-                <label class="select-field"><span>来源</span><select id="risk-source-filter"><option value="all">全部</option></select></label>
-                <label class="select-field"><span>状态</span><select id="risk-status-filter"><option value="all">全部</option></select></label>
-                <label class="select-field">
-                  <span>证据层级</span>
-                  <select id="risk-evidence-filter">
-                    <option value="all">全部</option>
-                    <option value="official_verified">官方证据</option>
-                    <option value="media_unverified">媒体报道／未核实</option>
-                  </select>
-                </label>
-              </div>
-
-              <div class="risk-toolbar">
-                <div><strong id="risk-result-count">—</strong><span>一行表示一个衍生品风险事件</span></div>
-                <button class="button button--secondary export-button" id="risk-export-button" type="button">导出当前结果</button>
-              </div>
-
-              <div id="risk-loading" class="state-panel" hidden>
-                <span class="loader" aria-hidden="true"></span>
-                <strong>正在读取风险案例数据</strong>
-                <span>加载官方文档、逐字段证据与已发布媒体记录</span>
-              </div>
-              <div id="risk-error" class="state-panel state-panel--error" hidden>
-                <strong>风险案例数据暂时无法读取</strong>
-                <span id="risk-error-message">请稍后重试。</span>
-              </div>
-              <div id="risk-empty" class="state-panel" hidden>
-                <strong>当前筛选没有风险记录</strong>
-                <span>官方案例为 0 时会如实显示；媒体记录仅展示通过发布闸门的条目。</span>
-              </div>
-
-              <div id="risk-table-wrap" class="table-scroll risk-table-scroll" hidden>
-                <table class="data-table risk-table">
-                  <thead><tr>
-                    <th>事件日期</th><th>公司</th><th>风险类型</th><th>工具 / 品种</th>
-                    <th>证据层级</th><th>状态</th><th>来源</th><th>详情</th>
-                  </tr></thead>
-                  <tbody id="risk-body"></tbody>
-                </table>
-              </div>
             </div>
           </section>
 
