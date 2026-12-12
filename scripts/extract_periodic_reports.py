@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cninfo
 import prompt_periodic as pp
 from metric_evidence import is_authorization_peak
-from common import ROOT, env, log, sb_delete, sb_insert, sb_select, sb_update, sb_upsert, snapshot_json, validate_report_ids, warn
+from common import recover_queue, retry_note, llm_model, ROOT, env, log, sb_delete, sb_insert, sb_select, sb_update, sb_upsert, snapshot_json, validate_report_ids, warn
 from extract_announcements import call_llm, verify_quote
 from periodic_pdf import (
     TABLE_CONTROLLED_METRICS,
@@ -961,7 +961,7 @@ def normalize(result: dict, body: str) -> tuple[dict, list[dict]]:
         ),
         "evidence": result.get("evidence") if isinstance(result.get("evidence"), list) else [],
         "confidence": float(result["confidence"]) if isinstance(result.get("confidence"), (int, float)) else None,
-        "model": env("LLM_MODEL", "MiniMax-M3"), "prompt_version": pp.PROMPT_VERSION,
+        "model": llm_model(), "prompt_version": pp.PROMPT_VERSION,
         "extracted_at": dt.datetime.now(dt.timezone.utc).isoformat(),
     }
     if no_derivative_phrase:
@@ -1244,7 +1244,11 @@ def record_report_failure(
     except Exception as snapshot_error:
         warn(f"{report['report_id']} 失败快照写入失败: {snapshot_error}")
     try:
-        quarantine_report(report["report_id"], error, dry_run)
+        if report.get("auto_retry") and not dry_run:
+            sb_update("periodic_reports", {"report_id": f"eq.{report['report_id']}"},
+                      {"status": "failed", "note": retry_note(report, str(error)[:400])})
+        else:
+            quarantine_report(report["report_id"], error, dry_run)
     except Exception as quarantine_error:
         warn(f"{report['report_id']} 隔离说明更新失败: {quarantine_error}")
 
@@ -1396,7 +1400,11 @@ def run_extraction_batch(
             continue
 
         log(f"[{i}/{len(reports)}] LLM抽取 {report.get('name')} {report.get('report_period')}")
-        claim_report(report_id, dry_run)
+        if report.get("auto_retry") and not dry_run:
+            sb_update("periodic_reports", {"report_id": f"eq.{report_id}", "status": "eq.failed"},
+                      {"note": retry_note(report, "处理中；再次中断需人工复核")})
+        else:
+            claim_report(report_id, dry_run)
         try:
             report_run = extract_one_report(
                 report,
@@ -1488,6 +1496,8 @@ def main() -> None:
         report_type=args.report_type,
     )
     reports = sb_select("periodic_reports", params)
+    if not args.report_id and not args.pass_names and not args.dry_run:
+        reports = recover_queue("periodic_reports", params, reports, args.limit - len(reports))
     review_status_by_report: dict[str, str] = {}
     if reports:
         review_rows = sb_select("periodic_derivatives", {

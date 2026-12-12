@@ -202,14 +202,22 @@ const browserState = {
 
 // Annual disclosures are facts, not case rows. The signed original values must
 // never be summed across units, reports, or whole-report and business scopes.
+const metrics = {
+  reported_derivative_comprehensive_pnl: "综合损益",
+  derivative_fv_change_pnl: "公允价值变动损益",
+  derivative_disposal_investment_income: "处置投资收益",
+  derivative_liability_fv: "期末衍生金融负债",
+};
 export function annualDisclosures(facts) {
-  return asArray(facts).filter((f) => f.periodic_reports?.report_type === "annual"
-    && f.periodic_reports.status === "extracted" && f.metric_type === "reported_derivative_comprehensive_pnl"
-    && f.value_origin === "reported" && f.time_basis === "period" && f.value_verified === true
-    && f.quote_verified === true && Number(f.value) < 0 && Number.isFinite(Number(f.value))
+  return asArray(facts).filter((f) => ["annual","semiannual"].includes(f.periodic_reports?.report_type)
+    && f.periodic_reports.status === "extracted" && Object.hasOwn(metrics, f.metric_type)
+    && f.value_origin === "reported" && (f.metric_type === "derivative_liability_fv"
+      ? f.time_basis === "period_end" && Number(f.value) > 0
+      : f.time_basis === "period" && Number(f.value) < 0) && f.value_verified === true
+    && f.quote_verified === true && Number.isFinite(Number(f.value))
     && Number.isInteger(f.page) && f.page > 0 && f.raw_text?.trim() && f.periodic_reports.pdf_url)
-    .map(f => ({...f, report:f.periodic_reports, label:[f.scope, f.underlying].filter(Boolean).join("／")
-      || (f.fact_level === "report" ? "报告整体" : "范围未细分")}))
+    .map(f => ({...f, report:f.periodic_reports, label:metrics[f.metric_type] + " · " + ([f.scope, f.underlying].filter(Boolean).join("／")
+      || (f.fact_level === "report" ? "报告整体" : "范围未细分"))}))
     .sort((a,b) => b.report.report_period.localeCompare(a.report.report_period)
       || a.report.code.localeCompare(b.report.code) || a.report_id.localeCompare(b.report_id) || a.id - b.id);
 }
@@ -224,9 +232,10 @@ export function annualDisclosuresCsv(rows) {
 export async function loadAnnualDisclosures(apiAll) {
   const facts = await apiAll("periodic_metric_items", {
     select:"id,report_id,metric_type,scope,underlying,fact_level,value,currency,unit,time_basis,value_origin,value_verified,quote_verified,page,raw_text,periodic_reports!inner(code,name,title,report_period,publish_date,pdf_url,report_type,status)",
-    metric_type:"eq.reported_derivative_comprehensive_pnl", value:"lt.0", time_basis:"eq.period",
+    metric_type:"in.("+Object.keys(metrics).join(",")+")",
+    or:"(and(metric_type.eq.derivative_liability_fv,time_basis.eq.period_end,value.gt.0),and(metric_type.neq.derivative_liability_fv,time_basis.eq.period,value.lt.0))",
     value_origin:"eq.reported",value_verified:"eq.true",quote_verified:"eq.true",
-    "periodic_reports.report_type":"eq.annual","periodic_reports.status":"eq.extracted",order:"id.asc",
+    "periodic_reports.report_type":"in.(annual,semiannual)","periodic_reports.status":"eq.extracted",order:"id.asc",
   });
   return annualDisclosures(facts);
 }
@@ -234,14 +243,15 @@ export async function loadAnnualDisclosures(apiAll) {
 let annualRows = null, annualRequest = null;
 function visibleDisclosures() {
   const term = document.querySelector("#annual-loss-search").value.trim().toLowerCase();
-  return (annualRows || []).filter(f => [f.report.code,f.report.name,f.report.report_period,f.label]
+  const kind = document.querySelector("#annual-loss-kind").value;
+  return (annualRows || []).filter(f => (!kind || f.metric_type === kind) && [f.report.code,f.report.name,f.report.report_period,f.label]
     .join(" ").toLowerCase().includes(term));
 }
 function renderAnnual() {
   if (!annualRows) return;
   const rows = visibleDisclosures();
   document.querySelector("#annual-loss-status").textContent =
-    `${new Set(rows.map(f=>f.report.code)).size} 家公司 · ${rows.length} 项负值披露（不等于已实现亏损）`;
+    `${new Set(rows.map(f=>f.report.code)).size} 家公司 · ${rows.length} 项披露 · 不跨口径加总`;
   document.querySelector("#annual-loss-table").hidden = !rows.length;
   document.querySelector("#annual-loss-export").disabled = !rows.length;
   document.querySelector("#annual-loss-body").innerHTML = rows.map(f => {
@@ -249,18 +259,18 @@ function renderAnnual() {
     const url = window.HedgeShell.safeExternalUrl(r.pdf_url);
     return `<tr><td data-label="报告期／公司"><strong>${h(r.name)}</strong><small class="cell-secondary">${h(r.code)} · ${h(r.report_period)}</small></td>
       <td data-label="披露范围">${h(f.label)}</td><td data-label="披露金额">${h(displayAmount({amount:f.value,currency:f.currency,unit:f.unit}))}</td>
-      <td data-label="年报原文">${h(f.raw_text)}</td><td data-label="证据">${url ? `<a href="${h(url.split("#")[0])}#page=${f.page}" target="_blank" rel="noopener noreferrer">第 ${f.page} 页 ↗</a>` : `第 ${f.page} 页`}</td></tr>`;
+      <td data-label="报告原文">${h(f.raw_text)}</td><td data-label="证据">${url ? `<a href="${h(url.split("#")[0])}#page=${f.page}" target="_blank" rel="noopener noreferrer">第 ${f.page} 页 ↗</a>` : `第 ${f.page} 页`}</td></tr>`;
   }).join("");
 }
 async function ensureAnnual() {
   if (annualRows) return renderAnnual();
   if (annualRequest) return annualRequest;
-  document.querySelector("#annual-loss-status").textContent = "正在读取已核验的年报披露…";
+  document.querySelector("#annual-loss-status").textContent = "正在读取已核验的定期报告披露…";
   annualRequest = loadAnnualDisclosures(window.HedgeShell.apiAll).then(rows => {
     annualRows = rows;
     renderAnnual();
   }).catch(() => {
-    document.querySelector("#annual-loss-status").textContent = "年报读取失败，可收起后重新展开。";
+    document.querySelector("#annual-loss-status").textContent = "定期报告读取失败，可收起后重新展开。";
   }).finally(() => { annualRequest = null; });
   return annualRequest;
 }
@@ -399,10 +409,11 @@ export async function refresh() {
 
 function bindBrowserEvents() {
   document.querySelector("#annual-loss-panel")?.addEventListener("toggle", e => { if (e.target.open) void ensureAnnual(); });
+  document.querySelector("#annual-loss-kind")?.addEventListener("change", renderAnnual);
   document.querySelector("#annual-loss-search")?.addEventListener("input", renderAnnual);
   document.querySelector("#annual-loss-export")?.addEventListener("click", () => {
     const rows = visibleDisclosures();
-    if (rows.length) downloadCsv(annualDisclosuresCsv(rows), "annual-loss-disclosures");
+    if (rows.length) downloadCsv(annualDisclosuresCsv(rows), "periodic-risk-disclosures");
   });
   const bindings = [
     ["#risk-search", "input", "search"],

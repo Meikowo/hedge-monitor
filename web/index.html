@@ -10,7 +10,7 @@
     <script src="config.js?v=20260811-1"></script>
     <script src="app.js?v=20260811-1" defer></script>
     <script type="module" src="periodic.js?v=20260811-1"></script>
-    <script type="module" src="risk.js?v=20261113-1"></script>
+    <script type="module" src="risk.js?v=20261212-1"></script>
   </head>
   <body>
     <div class="app-shell">
@@ -271,14 +271,15 @@
             </div>
 
             <details class="risk-panel" id="annual-loss-panel">
-              <summary class="risk-toolbar"><strong>年报损失披露</strong><span>按报告、业务或品种列示 · 不计入风险案例</span></summary>
+              <summary class="risk-toolbar"><strong>定期报告风险观察</strong><span>年报及半年报 · 单项负损益及期末负债不等于套保失败</span></summary>
               <div class="risk-toolbar">
-                <label class="search-field"><input id="annual-loss-search" type="search" placeholder="搜索公司、代码、年度或业务" aria-label="搜索年报损失披露" /></label>
+                <label class="search-field"><input id="annual-loss-search" type="search" placeholder="搜索公司、代码、报告期或业务" aria-label="搜索定期报告风险观察" /></label>
+                <select id="annual-loss-kind" aria-label="披露指标"><option value="">全部指标</option><option value="reported_derivative_comprehensive_pnl">综合损益</option><option value="derivative_fv_change_pnl">公允价值变动损益</option><option value="derivative_disposal_investment_income">处置投资收益</option><option value="derivative_liability_fv">期末衍生金融负债</option></select>
                 <span id="annual-loss-status" role="status"></span>
                 <button class="button button--secondary" id="annual-loss-export" type="button" disabled>导出当前披露</button>
               </div>
               <div class="table-scroll" id="annual-loss-table" hidden><table class="data-table">
-                <thead><tr><th>报告期／公司</th><th>披露范围</th><th>披露金额</th><th>年报原文</th><th>证据</th></tr></thead>
+                <thead><tr><th>报告期／公司</th><th>披露范围</th><th>披露金额</th><th>报告原文</th><th>证据</th></tr></thead>
                 <tbody id="annual-loss-body"></tbody>
               </table></div>
             </details>

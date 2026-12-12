@@ -24,8 +24,8 @@ LIST_PATHS = {
 }
 CATALOG_IDS = {
     "inquiry": "main_wxhj",
-    "regulatory_measure": "1800_jgxxgk",
-    "disciplinary_action": "1800_jgxxgk_cf",
+    "regulatory_measure": "1800_jgxxgk_snapshot",
+    "disciplinary_action": "1800_jgxxgk_cf_snapshot",
 }
 FIELD_MAP = {
     "inquiry": {

@@ -190,11 +190,53 @@ def _matched_terms(text: str, terms: tuple[str, ...]) -> list[str]:
     return [term for term in terms if term in text]
 
 
+# A summary is a retrieval hint only. Bind a negative number to its own
+# derivatives clause, never to a nearby company result or an authorization.
+SIGNED_LOSS = re.compile(
+    r'(?:套期保值|套保|期货|衍生品|期权|远期结售汇)'
+    r'[^。，,；：:]{0,55}?(?:已确认损益及浮动亏损金额|已实现损益|浮动损益|公允价值变动损益|损益)'
+    r'(?:累计|合计)?(?:为|是|:|：)?(?:人民币)?[-−－]([\d,，]+(?:\.\d+)?)(万元|亿元|元)'
+)
+
+
+def needs_pdf(row: dict) -> bool:
+    return (row.get("is_hedge_related") is True and row.get("ann_role") in ALLOWED_ROLES
+            and bool(re.search(r"亏损|损失|浮亏|损益.{0,8}[-−－]", row.get("summary") or "")))
+
+
+def recover_loss(row: dict, pdf: str) -> tuple[str, float]:
+    matches = []
+    for sentence in re.split(r'[。；\f]', pdf):
+        raw = re.sub(r'\s+', '', sentence)
+        if (not raw or len(raw) > 450 or
+                re.search('若|假设|如发生|可能|预计亏损|应及时披露|未发生|未产生|不超过|主营业务|营业利润|汇兑损益', raw)):
+            continue
+        found = list(SIGNED_LOSS.finditer(raw))
+        if not found:
+            continue
+        # A subsidiary floating figure inside a total is not a second loss.
+        if len(found) > 1 and not all('浮动损益' in m[0] for m in found[1:]):
+            continue
+        match = found[0]
+        value = float(re.sub('[,，]', '', match[1])) * {'亿元':10000, '万元':1, '元':0.0001}[match[2]]
+        if value > 0:
+            matches.append((_clean_text(sentence), round(value, 6)))
+    if len(matches) != 1:
+        raise ValueError("缺少唯一可核验的衍生品负损益原句")
+    return matches[0]
+
+
 def build_official_bundle(row: dict[str, Any], *, verified_text: str) -> OfficialBundle:
     decision = assess_official_candidate(row)
-    if not decision.accepted:
+    recovered = None
+    if not decision.accepted and needs_pdf(row) and not _loss_evidence(row):
+        official_quote, recovered = recover_loss(row, verified_text)
+        decision = CandidateDecision(True, "官方 PDF 直接披露负损益", official_quote,
+                                     evidence_field="pdf_loss")
+    elif not decision.accepted:
         raise ValueError(decision.reason)
-    official_quote = find_verified_quote(decision.loss_quote, verified_text)
+    else:
+        official_quote = find_verified_quote(decision.loss_quote, verified_text)
     if not official_quote:
         raise ValueError("损失引文未能在官方 PDF 原文中回验")
     sentences = re.split(r'[。；\f]', verified_text)
@@ -205,7 +247,9 @@ def build_official_bundle(row: dict[str, Any], *, verified_text: str) -> Officia
         if offset_only_loss(re.sub(r'\s+', '', context)):
             raise ValueError("官方原文相邻披露包含抵补，未见独立风险后果")
     confirmed = assess_official_candidate({**row, 'evidence': [{'quote': official_quote}]})
-    if not confirmed.accepted:
+    if recovered is not None and offset_only_loss(re.sub(r'\s+', '', verified_text)):
+        raise ValueError("披露抵补，需单独复核")
+    if recovered is None and not confirmed.accepted:
         raise ValueError(confirmed.reason)
     pages = verified_text.split('\f')
     matching_pages = [i + 1 for i, page in enumerate(pages)
@@ -219,6 +263,9 @@ def build_official_bundle(row: dict[str, Any], *, verified_text: str) -> Officia
     bound_amounts = {extract_loss_amount(clause) for clause in bound_clauses}
     bound_amounts.discard(None)
     amount = (next(iter(bound_amounts)) if len(bound_amounts) == 1 else None) if bound_clauses else extract_loss_amount(official_quote)
+    if recovered is not None:
+        amount = recovered
+        verified_page = matching_pages[0]
     combined = " ".join((
         _clean_text(row.get("title")),
         _clean_text(row.get("summary")),
@@ -257,7 +304,7 @@ def build_official_bundle(row: dict[str, Any], *, verified_text: str) -> Officia
         "risk_type": "衍生品损失披露",
         "instruments": _as_list(row.get("instruments")),
         "underlyings": _as_list(row.get("underlyings")),
-        "summary": _clean_text(row.get("summary"))[:300] or official_quote[:300],
+        "summary": (official_quote if recovered is not None else _clean_text(row.get("summary")) or official_quote)[:300],
         "amount": amount,
         "currency": "CNY" if amount is not None else None,
         "unit": "万元" if amount is not None else None,
@@ -280,7 +327,7 @@ def build_official_bundle(row: dict[str, Any], *, verified_text: str) -> Officia
                  and re.search(r'亏损.{0,20}(?:已达到|达到了|已超过)', threshold_quote) is not None
                  and '10%' in threshold_quote and '净利润' in threshold_quote
                  and any(term in threshold_quote for term in ('超过一千万元', '超过1000万元', '超过1,000万元')))
-    extracted_value = f"{amount:g}万元人民币" if amount is not None else (
+    extracted_value = f"{amount}万元人民币" if amount is not None else (
         "达到净利润10%且绝对金额超过1000万元的披露标准" if threshold else None)
     evidence = [{
         "case_key": case_key,
@@ -302,12 +349,14 @@ def select_publishable(
     rows: Iterable[dict[str, Any]],
     limit: int,
     existing_source_doc_ids: set[str] | None = None,
+    existing_case_keys: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     existing = existing_source_doc_ids or set()
     accepted = [
         row for row in rows
-        if assess_official_candidate(row).accepted
+        if (assess_official_candidate(row).accepted or (needs_pdf(row) and not _loss_evidence(row)))
         and f"cninfo:{row['ann_id']}" not in existing
+        and (not existing_case_keys or _case_key(row) not in existing_case_keys)
     ]
     accepted.sort(key=lambda row: (str(row.get("ann_date") or ""), str(row.get("ann_id") or "")), reverse=True)
     return accepted[:max(0, limit)]
@@ -437,6 +486,16 @@ def load_candidate_rows(select_fn: Callable[..., list[dict[str, Any]]]) -> list[
     ]
 
 
+def scan_window(rows, limit, day):
+    # Keep recent leads in view, rotate through older PDFs even after rejections.
+    head = max(3, limit)
+    tail = rows[head:]
+    if len(tail) <= 20:
+        return rows
+    start = day * 20 % len(tail)
+    return rows[:head] + (tail[start:] + tail[:start])[:20]
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="发布经官方 PDF 引文回验的衍生品风险案例")
     parser.add_argument("--limit", type=int, default=3)
@@ -462,8 +521,10 @@ def main() -> None:
     rows = load_candidate_rows(sb_select)
     candidates = select_publishable(
         rows,
-        limit=max(1, args.limit),
+        limit=len(rows),
         existing_source_doc_ids=existing_source_doc_ids,
+        existing_case_keys={c["case_key"] for c in sb_select(
+            "derivative_risk_cases", {"select":"case_key"}, paginate=True)},
     )
     if not candidates:
         snapshot_json("official_risk_cases", {"selected": [], "rejected": []})
@@ -471,11 +532,21 @@ def main() -> None:
         return
     bundles: list[OfficialBundle] = []
     rejected: list[dict[str, str]] = []
-    for row in candidates:
+    fetch_errors = 0
+    for row in scan_window(candidates, args.limit, dt.date.today().toordinal()):
+        if len(bundles) >= max(1, args.limit):
+            break
         try:
+            if any(item.case["case_key"] == _case_key(row) for item in bundles):
+                continue
             text = fetch_pdf_text(row["pdf_url"])
-            bundles.append(build_official_bundle(row, verified_text=text))
         except Exception as exc:
+            fetch_errors += 1
+            rejected.append({"ann_id": str(row["ann_id"]), "reason": type(exc).__name__})
+            continue
+        try:
+            bundles.append(build_official_bundle(row, verified_text=text))
+        except ValueError as exc:
             rejected.append({"ann_id": str(row.get("ann_id")), "reason": f"{type(exc).__name__}: {exc}"})
 
     snapshot_json("official_risk_cases", {
@@ -483,11 +554,16 @@ def main() -> None:
         "rejected": rejected,
     })
     log(f"官方风险候选 {len(candidates)} 条；PDF 回验通过 {len(bundles)} 条；失败 {len(rejected)} 条")
+    if fetch_errors:
+        print(f"::warning::官方 PDF 下载或解析失败 {fetch_errors} 份")
+        if fetch_errors == len(rejected) and not bundles:
+            raise RuntimeError("本轮官方 PDF 全部读取失败")
     if not args.write:
         log("dry-run：未写入 Supabase")
         return
     if not bundles:
-        raise RuntimeError("没有通过官方 PDF 引文回验的案例，拒绝写库")
+        log("本批候选未通过原文复核，保留拒绝原因")
+        return
 
     existing_evidence = sb_select(
         "risk_case_evidence",

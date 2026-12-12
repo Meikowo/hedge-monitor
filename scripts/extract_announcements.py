@@ -4,7 +4,7 @@
 extract_announcements.py —— 公告抽取管线（抽取层）
 ====================================================
 流程：取 pending 公告 → 下载PDF → 关键词定位相关页(带页码标记)
-      → MiniMax-M3 严格JSON抽取 → 枚举规范化 → 程序回验(防幻觉兜底)
+      → MiniMax 严格JSON抽取 → 枚举规范化 → 程序回验(防幻觉兜底)
       → 写 extractions + quota_items，公告状态流转。
 
 状态机：pending → extracted(套保相关) / irrelevant(LLM判无关)
@@ -24,7 +24,6 @@ import json
 import os
 import re
 import sys
-import tempfile
 import time
 from pathlib import Path
 
@@ -34,7 +33,7 @@ import fitz  # PyMuPDF
 
 import cninfo
 import prompt_extract as pe
-from common import env, log, sb_delete, sb_insert, sb_select, sb_update, sb_upsert, snapshot_csv, warn
+from common import recover_queue, retry_note, llm_model, env, log, sb_delete, sb_insert, sb_select, sb_update, sb_upsert, snapshot_csv, warn
 
 MAX_CHARS = 14000     # 送模型的正文上限（字符）
 MAX_PAGES = 12        # 最多送多少页
@@ -57,12 +56,8 @@ CURRENCY_MAP = {"人民币": "CNY", "元": "CNY", "美元": "USD", "港元": "HK
 # ----------------------------- PDF → 带页码正文 -----------------------------
 def pdf_to_marked_text(content: bytes) -> tuple[str, int]:
     """提取PDF文本：第1页 + 含关键词的页，带【P页码】标记。返回(文本, 总页数)。"""
-    with tempfile.NamedTemporaryFile(suffix=".pdf") as tf:
-        tf.write(content)
-        tf.flush()
-        doc = fitz.open(tf.name)
+    with fitz.open(stream=content, filetype="pdf") as doc:
         pages = [(i + 1, p.get_text()) for i, p in enumerate(doc)]
-        doc.close()
     picked = [(n, t) for n, t in pages
               if n == 1 or any(k in t for k in PAGE_KEYWORDS)]
     if len(picked) <= 1 and len(pages) > 1:   # 关键词定位失败：兜底取前4页
@@ -97,7 +92,10 @@ def extract_json_obj(raw: str) -> dict:
     raw = re.sub(r"</?think>", "", raw)
     raw = re.sub(r"```(?:json)?", "", raw).strip()
     try:
-        return json.loads(raw)
+        value = json.loads(raw)
+        if not isinstance(value, dict):
+            raise NoJsonObjectError("模型返回的 JSON 不是对象")
+        return value
     except json.JSONDecodeError:
         pass
     start = raw.find("{")
@@ -130,19 +128,27 @@ def thinking_extra_body(setting: str | None) -> dict:
     return {"thinking": {"type": kind}}
 
 
+def token_budget() -> int:
+    return int(env("LLM_MAX_TOKENS") or (24000 if llm_model() == "MiniMax-M4" else 8000))
+
+
+def model_options(setting: str | None) -> dict:
+    return thinking_extra_body("on" if llm_model() == "MiniMax-M4" else setting)
+
+
 def call_llm(
     messages: list[dict],
     *,
     thinking_setting: str | None = None,
 ) -> dict:
-    """MiniMax-M3（OpenAI兼容）。thinking 保持 adaptive，思考内容由解析层剥离。"""
+    """MiniMax（OpenAI兼容）。thinking 保持 adaptive，思考内容由解析层剥离。"""
     from openai import OpenAI
     client = OpenAI(api_key=env("LLM_API_KEY", required=True),
                     base_url=env("LLM_BASE_URL", "https://api.minimaxi.com/v1"))
-    kwargs = dict(model=env("LLM_MODEL", "MiniMax-M3"), messages=messages,
+    kwargs = dict(model=llm_model(), messages=messages,
                   temperature=float(env("LLM_TEMPERATURE", "1.0")),
-                  max_tokens=int(env("LLM_MAX_TOKENS", "8000")))
-    kwargs["extra_body"] = thinking_extra_body(
+                  max_tokens=token_budget())
+    kwargs["extra_body"] = model_options(
         thinking_setting if thinking_setting is not None
         else env("LLM_THINKING", "on")
     )
@@ -297,7 +303,10 @@ def fetch_pending(limit: int, since: str | None, retry_failed: bool,
         params["status"] = "in.(pending,failed)" if retry_failed else "eq.pending"
         if since:
             params["publish_time"] = f"gte.{since}"
-    return sb_select("announcements", params)
+    queued = sb_select("announcements", params)
+    if ids or retry_failed or since:
+        return queued
+    return recover_queue("announcements", params, queued, limit - len(queued))
 
 
 def process_one(r: dict, dry_run: bool) -> str:
@@ -311,7 +320,7 @@ def process_one(r: dict, dry_run: bool) -> str:
     if not content:
         if not dry_run:
             sb_update("announcements", {"ann_id": f"eq.{aid}"},
-                      {"status": "failed", "note": "PDF下载失败"})
+                      {"status": "failed", "note": retry_note(r, "PDF下载失败")})
         return "failed"
     body, n_pages = pdf_to_marked_text(content)
     if len(body) < 80:
@@ -322,7 +331,7 @@ def process_one(r: dict, dry_run: bool) -> str:
 
     ext = call_llm(pe.build_messages(r.get("title"), r.get("name"), r.get("code"), body))
     row, quotas = normalize_extraction(ext, body)
-    row.update({"ann_id": aid, "model": env("LLM_MODEL", "MiniMax-M3"),
+    row.update({"ann_id": aid, "model": llm_model(),
                 "prompt_version": pe.PROMPT_VERSION,
                 "text_chars": len(body), "pdf_pages": n_pages,
                 "extracted_at": dt.datetime.now(dt.timezone.utc).isoformat()})
@@ -376,7 +385,7 @@ def main() -> None:
             warn(f"    抽取异常: {repr(e)[:180]}")
             if not args.dry_run:
                 sb_update("announcements", {"ann_id": f"eq.{r['ann_id']}"},
-                          {"status": "failed", "note": repr(e)[:180]})
+                          {"status": "failed", "note": retry_note(r, repr(e)[:180])})
         stats[outcome] = stats.get(outcome, 0) + 1
         report.append({"ann_id": r["ann_id"], "code": r.get("code"),
                        "title": r.get("title"), "outcome": outcome})
@@ -392,6 +401,8 @@ def main() -> None:
     if github_output:
         with open(github_output, "a", encoding="utf-8") as f:
             f.write(f"processed_count={len(report)}\n")
+    if stats.get("failed"):
+        print(f"::warning::公告抽取失败 {stats['failed']}/{len(report)}，请查看失败记录")
     if circuit_tripped:
         raise SystemExit(2)
     if stats.get("failed", 0) > max(3, len(todo) * 0.3):

@@ -28,7 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import yaml
 
 import cninfo
-from common import ROOT, beijing_today, log, sb_upsert, snapshot_csv
+from common import ROOT, beijing_today, log, sb_select, sb_upsert, snapshot_csv
 
 
 def load_keyword_config() -> dict:
@@ -77,6 +77,25 @@ def upsert_announcements(rows: list[dict]) -> int:
     return sb_upsert("announcements", payload, on_conflict="ann_id")
 
 
+def stale_feed(latest, today):
+    return not latest or (today - dt.date.fromisoformat(latest)).days >= 7
+
+
+def daily_health(today):
+    lines = []
+    for table, status in (("announcements", "pending"), ("announcements", "failed"),
+                          ("periodic_reports", "failed"), ("periodic_reports", "needs_ocr"),
+                          ("risk_source_documents", "candidate")):
+        rows = sb_select(table, {"select":"status", "status":"eq." + status}, paginate=True)
+        lines.append(f"{table}.{status}: {len(rows)}")
+    latest = sb_select("announcements", {"select":"ann_date", "status":"eq.extracted",
+                                       "order":"ann_date.desc.nullslast", "limit":"1"})
+    date = latest[0]["ann_date"] if latest else None
+    log(f"最近已抽取公告日期 {date}；" + "；".join(lines))
+    if stale_feed(date, today):
+        raise RuntimeError("公告抽取连续七天没有新披露，请排查采集和抽取任务")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="巨潮套保公告采集 → Supabase")
     ap.add_argument("cmd", choices=["daily", "backfill"])
@@ -99,6 +118,8 @@ def main() -> None:
             n = upsert_announcements(rows)
             log(f"已 upsert {n} 条（新行入 pending，旧行元数据刷新、状态不动）")
         snapshot_csv("fetch_daily", rows)
+        if not args.dry_run:
+            daily_health(today)
         return
 
     # backfill

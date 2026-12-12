@@ -55,7 +55,16 @@ for (const privateTable of ["risk_media_leads", "risk_media_backfill_windows"]) 
   assert.ok([401, 403].includes(response.status), `${privateTable} unexpectedly exposed with status ${response.status}`);
 }
 
-const annual = await loadAnnualDisclosures(rows);
+const annual = await loadAnnualDisclosures(async (table, params) => {
+  const all = [];
+  for (;;) {
+    const page = await rows(table, {...params, limit:"1000", offset:String(all.length)});
+    all.push(...page);
+    if (page.length < 1000) return all;
+  }
+});
+assert.ok(annual.some(f => f.report.report_type === "semiannual"));
+assert.ok(annual.some(f => f.metric_type === "derivative_liability_fv"));
 assert.ok(annual.some(f => f.report.code === "688223" && f.report.report_period === "2025FY"
   && Number(f.value) === -3474.88 && f.page === 44 && f.unit === "万元"));
 console.log(`risk bootstrap ok: ${cases.length} official, ${reports.length} media, ${sources.length} sources; annual disclosures: ${annual.length} items, ${new Set(annual.map(f=>f.report.code)).size} companies in ${Date.now() - startedAt} ms`);

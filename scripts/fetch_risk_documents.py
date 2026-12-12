@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import html
+import os
 import re
 from typing import Any, Iterable
 
@@ -213,6 +214,13 @@ def collect_source_documents(
     return deduplicate_documents(rows)
 
 
+def szse_start(start, latest):
+    if not latest:
+        return start
+    following = dt.date.fromisoformat(latest) + dt.timedelta(days=1)
+    return min(start, following.isoformat())
+
+
 def collect_requested_sources(
     *,
     sources: list[str],
@@ -234,10 +242,19 @@ def collect_requested_sources(
         if not source_types:
             continue
         try:
+            window_start = start_date
+            if source == "szse" and os.getenv("GITHUB_EVENT_NAME") == "schedule" and requested_kind == "all":
+                from common import sb_select
+                last = sb_select("risk_source_documents", {
+                    "source_org":"eq.SZSE", "select":"publish_date",
+                    "order":"publish_date.desc.nullslast", "limit":"1"})
+                if last:
+                    window_start = szse_start(start_date, last[0]["publish_date"])
+                    print(f"SZSE recovery window {window_start} ... {end_date}")
             results[source] = collect_source_documents(
                 source=source,
                 source_types=source_types,
-                start_date=start_date,
+                start_date=window_start,
                 end_date=end_date,
                 max_pages=max_pages,
                 limit=limit,
@@ -279,6 +296,11 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def source_stale(rows, last_date, end_date):
+    return not rows and (not last_date or
+        (dt.date.fromisoformat(end_date) - dt.date.fromisoformat(last_date)).days >= 30)
+
+
 def main() -> None:
     args = parse_args()
     sources = resolve_sources(args.source)
@@ -304,6 +326,17 @@ def main() -> None:
         }
         log(f"{source.upper()} official documents {len(rows)}; status counts {counts}")
         snapshot_csv(f"risk_documents_{source}", rows)
+        if os.getenv("GITHUB_EVENT_NAME") == "schedule" and args.kind == "all":
+            if counts["failed"]:
+                print(f"::warning::{source} 正文读取失败 {counts['failed']} 份")
+            if not rows:
+                recent = sb_select("risk_source_documents", {
+                    "select":"publish_date", "source_org":"eq." + source.upper(),
+                    "order":"publish_date.desc.nullslast", "limit":"1"})
+                last = recent[0]["publish_date"] if recent else None
+                print(f"::warning::{source} 本次采集为零，最近文件 {last}")
+                if source_stale(rows, last, args.end_date):
+                    errors.append({"source":source,"error":"连续30天无文件，请检查官网目录"})
 
     if not args.write:
         log("dry-run: Supabase was not modified")

@@ -29,6 +29,41 @@ from dotenv import load_dotenv
 
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT_DIR = ROOT / "output"
+
+
+def llm_model() -> str:
+    return os.getenv("LLM_MODEL") or "MiniMax-M4"
+
+
+def retryable(rows, capacity, *, periodic=False):
+    """One recovery attempt; keep the receipt in note across metadata refreshes."""
+    return [row for row in rows
+            if not (row.get("note") or "").startswith("自动补提:")
+            and (not periodic or (row.get("note") or "").startswith(("抽取处理中", "抽取失败:")))
+            ][:max(0, capacity)]
+
+
+def recover_queue(table, params, queued, capacity):
+    """Only scheduled serial queues can pick up old failures, never explicit IDs."""
+    if capacity <= 0 or os.getenv("GITHUB_EVENT_NAME") != "schedule":
+        return queued
+    periodic = table == "periodic_reports"
+    key = "report_id" if periodic else "ann_id"
+    failed = sb_select(table, {**params, "status":"eq.failed", "order":key+".asc",
+                              "select":params["select"] + ("" if periodic else ",note"),
+                              "updated_at":"lt." + (dt.datetime.now(dt.timezone.utc) -
+                                                   dt.timedelta(hours=6)).isoformat(),
+                              "limit":"1000"})
+    retries = retryable(failed, min(capacity, 4 if periodic else 16), periodic=periodic)
+    if failed:
+        print(f"::warning::{table} 超过6小时失败 {len(failed)} 条，本轮补提 {len(retries)} 条")
+    return queued + [dict(row, auto_retry=True) for row in retries]
+
+
+def retry_note(row, note):
+    return ("自动补提: " if row.get("auto_retry") else "") + note
+
+
 CN_TZ = ZoneInfo("Asia/Shanghai")
 
 load_dotenv(ROOT / ".env")  # 本地开发自动加载；CI 中无 .env 也不报错

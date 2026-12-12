@@ -18,13 +18,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from common import env, log
+from common import llm_model, env, log
 
 
 def main() -> int:
     from openai import OpenAI
     base = env("LLM_BASE_URL", "https://api.minimaxi.com/v1")
-    model = env("LLM_MODEL", "MiniMax-M3")
+    model = llm_model()
     log(f"探活目标: {base} | 模型: {model}")
     client = OpenAI(api_key=env("LLM_API_KEY", required=True), base_url=base)
     t0 = time.time()
@@ -33,7 +33,7 @@ def main() -> int:
             model=model,
             messages=[{"role": "user", "content": "只回复两个字：正常"}],
             max_tokens=512,
-            extra_body={"thinking": {"type": "disabled"}},
+            extra_body={"thinking": {"type": "adaptive" if model == "MiniMax-M4" else "disabled"}},
         )
         latency = time.time() - t0
         content = (resp.choices[0].message.content or "").strip()[:50]
