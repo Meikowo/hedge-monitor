@@ -34,6 +34,49 @@ class AuditAdapterTest(unittest.TestCase):
                         'ann_role':'计划-董事会','underlyings':['铜']}]
         self.assertTrue(all(not row['plans'] for row in audit().build_audit(data)))
 
+    def test_no_quota_still_contributes_names_but_not_amount(self):
+        data = self.payload()
+        data['profiles'][0].update(scopes=['商品'], instruments=['期货'], underlyings=['铜'])
+        data['ann_plans'] = [
+            dict(code='000001',ann_id='a',ann_date='2025-02-01',ann_role='计划-董事会',
+                 title='2025年度套保计划',extraction_scopes=['商品'],instruments=['商品期货'],underlyings=['铝']),
+            dict(code='000001',ann_id='b',ann_date='2024-01-01',ann_role='计划-董事会',
+                 title='2024年度套保计划',period_text='2024年度',extraction_scopes=['商品'],underlyings=['铜'])]
+        row = audit().build_audit(data)[0]
+        self.assertEqual(row['business']['status'],'consistent')
+        self.assertEqual(row['instruments']['status'],'consistent')
+        self.assertEqual(row['underlyings']['actual_only'],['铜'])
+        self.assertFalse(row['plans'])
+        self.assertIn('工具预核对',audit().render_audit([row]))
+
+    def test_cross_table_unit_collision_blocks_all_metrics_on_suspect_page(self):
+        data = self.payload()
+        data['metrics'] = [dict(report_id='r1',page=20,value=-847075.86,unit='万元',currency='CNY',metric_type='ending_balance'),
+                           dict(report_id='r1',page=145,value=847075.86,unit='元',currency='CNY',metric_type='derivative_liability_fv'),
+                           dict(report_id='r1',page=20,value=1,unit='万元',metric_type='margin_end_cash',scope='商品')]
+        row = audit().build_audit(data)[0]
+        self.assertEqual(row['numeric'][0]['status'],'unit_conflict')
+        self.assertTrue(row['quality_flags'])
+
+    def test_business_names_are_not_automatically_new_instruments(self):
+        compare = audit().compare_underlyings
+        self.assertEqual(compare(['铜','黄金','白银'], ['沪铜','金','银'])['status'],'consistent')
+        for label in ['外币应收账款','中长期贷款','美元港币','外币汇率','黄金租赁']:
+            self.assertEqual(compare(['美元'],[label])['status'],'insufficient_evidence')
+        self.assertEqual(compare(['美元'], ['人民币兑外汇','欧元'])['actual_only'],['欧元'])
+        self.assertEqual(compare(['美元'], ['欧元'], True)['status'],'open_authorization')
+
+    def test_currency_exposure_is_not_evidence_of_derivative_trade(self):
+        d = self.payload()
+        d['profiles'][0].update(scopes=['外汇'],underlyings=['欧元'],evidence=[
+            dict(field='underlyings',quote='本集团承受外汇风险主要与美元、欧元有关')])
+        d['ann_plans'] = [dict(code='000001',ann_date='2025-01-01',ann_id='one',
+            ann_role='计划-董事会',extraction_scopes=['外汇'],underlyings=['美元'])]
+        result = audit().build_audit(d)[0]['underlyings']
+        self.assertEqual(result['status'],'insufficient_evidence')
+        self.assertEqual(result['exposure_only'],['欧元'])
+        self.assertFalse(result['actual_only'])
+
     def test_html_escapes_source_text(self):
         data=self.payload()
         data['reports'][0]['name']='<script>alert(1)</script>'

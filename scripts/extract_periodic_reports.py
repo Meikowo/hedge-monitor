@@ -9,6 +9,8 @@ import datetime as dt
 import json
 import re
 import sys
+import subprocess
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -1253,6 +1255,27 @@ def record_report_failure(
         warn(f"{report['report_id']} 隔离说明更新失败: {quarantine_error}")
 
 
+def parse_pdf_facts(content, terms):
+    located = locate_pdf(content, terms)
+    tables, pages = extract_derivative_table_metrics(content, located.candidate_pages)
+    rejected = []
+    notes = extract_derivative_note_metrics(content, located.candidate_pages, rejected_keys=rejected)
+    return located.marked_text, tables, sorted(pages), notes, rejected
+
+
+def isolated_pdf_facts(content, terms):
+    """Keep native parser faults outside the queue process and before any model calls."""
+    with tempfile.TemporaryDirectory() as tmp:
+        result = Path(tmp) / "facts.json"
+        worker = subprocess.run(
+            [sys.executable, "-X", "faulthandler", __file__, "--pdf-worker", str(result)],
+            input=json.dumps(terms).encode() + b"\n" + content, timeout=240, check=False,
+        )
+        if worker.returncode:
+            raise RuntimeError(f"PDF解析子进程异常退出: {worker.returncode}")
+        return json.loads(result.read_text(encoding="utf-8"))
+
+
 def extract_one_report(
     report: dict,
     selected_passes: list[str],
@@ -1262,10 +1285,12 @@ def extract_one_report(
     content = cninfo.download_pdf(report["pdf_url"])
     if not content:
         raise RuntimeError(f"PDF下载失败: {report['report_id']}")
-    located = locate_pdf(content, report.get("locator_terms") or [])
+    marked_text, table_metrics, pages, note_metrics, rejected_note_keys = isolated_pdf_facts(
+        content, report.get("locator_terms") or []
+    )
     context = (
         report["title"], report.get("name"), report["code"],
-        report["report_period"], located.marked_text,
+        report["report_period"], marked_text,
     )
     profile_result = (
         call_periodic_llm(pp.build_profile_messages(*context))
@@ -1276,20 +1301,7 @@ def extract_one_report(
         for family in pp.METRIC_FAMILIES if family in selected_passes
     }
     result = merge_pass_results(profile_result, metric_results)
-    table_metrics, table_pages = extract_derivative_table_metrics(
-        content,
-        located.candidate_pages,
-    )
-    result = merge_table_metrics(
-        result,
-        table_metrics,
-        table_pages,
-        selected_passes,
-    )
-    rejected_note_keys: list[tuple] = []
-    note_metrics = extract_derivative_note_metrics(
-        content, located.candidate_pages, rejected_keys=rejected_note_keys,
-    )
+    result = merge_table_metrics(result, table_metrics, set(pages), selected_passes)
     result = merge_verified_note_metrics(
         result,
         note_metrics,
@@ -1297,7 +1309,7 @@ def extract_one_report(
         rejected_keys=rejected_note_keys,
     )
     if "pnl" in metric_results:
-        deterministic = extract_explicit_pnl_metrics(located.marked_text)
+        deterministic = extract_explicit_pnl_metrics(marked_text)
         existing = {
             (
                 item.get("metric_type"),
@@ -1317,8 +1329,8 @@ def extract_one_report(
                 item["unit"],
             ) not in existing
         )
-    top, metrics = normalize(result, located.marked_text)
-    accounting_items = normalize_accounting_items(result, located.marked_text)
+    top, metrics = normalize(result, marked_text)
+    accounting_items = normalize_accounting_items(result, marked_text)
     promote_verified_accounting_evidence(top, accounting_items)
     top["report_id"] = report["report_id"]
     if not dry_run:
@@ -1402,7 +1414,7 @@ def run_extraction_batch(
         log(f"[{i}/{len(reports)}] LLM抽取 {report.get('name')} {report.get('report_period')}")
         if report.get("auto_retry") and not dry_run:
             sb_update("periodic_reports", {"report_id": f"eq.{report_id}", "status": "eq.failed"},
-                      {"note": retry_note(report, "处理中；再次中断需人工复核")})
+                      {"note": retry_note(report, "PDF隔离版处理中；再次中断需人工复核")})
         else:
             claim_report(report_id, dry_run)
         try:
@@ -1522,4 +1534,9 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    if len(sys.argv) == 3 and sys.argv[1] == "--pdf-worker":
+        terms = json.loads(sys.stdin.buffer.readline())
+        facts = parse_pdf_facts(sys.stdin.buffer.read(), terms)
+        Path(sys.argv[2]).write_text(json.dumps(facts, ensure_ascii=False), encoding="utf-8")
+    else:
+        main()

@@ -180,37 +180,43 @@ def collect_source_documents(
     max_pages: int,
     limit: int,
     fetch_body: bool,
+    errors: list[dict[str, str]] | None = None,
 ) -> list[dict[str, Any]]:
     if source not in SOURCE_ITERATORS:
         raise ValueError(f"Unsupported risk source: {source}")
     iterator = SOURCE_ITERATORS[source]
     rows: list[dict[str, Any]] = []
     for source_type in source_types:
-        for document in iterator(
-            source_type=source_type,
-            start_date=start_date,
-            end_date=end_date,
-            max_pages=max_pages,
-        ):
-            text = ""
-            fetched = False
-            fetch_note = None
-            if fetch_body:
-                try:
-                    text = fetch_document_text(document)
-                    fetched = True
-                except Exception as exc:  # source failures remain auditable
-                    fetch_note = f"正文读取失败: {type(exc).__name__}: {exc}"
-            rows.append(
-                prepare_document(
-                    document,
-                    text,
-                    fetched=fetched,
-                    fetch_note=fetch_note,
+        try:
+            for document in iterator(
+                source_type=source_type,
+                start_date=start_date,
+                end_date=end_date,
+                max_pages=max_pages,
+            ):
+                text = ""
+                fetched = False
+                fetch_note = None
+                if fetch_body:
+                    try:
+                        text = fetch_document_text(document)
+                        fetched = True
+                    except Exception as exc:  # source failures remain auditable
+                        fetch_note = f"正文读取失败: {type(exc).__name__}: {exc}"
+                rows.append(
+                    prepare_document(
+                        document,
+                        text,
+                        fetched=fetched,
+                        fetch_note=fetch_note,
+                    )
                 )
-            )
-            if len(rows) >= limit:
-                return deduplicate_documents(rows)
+                if len(rows) >= limit:
+                    return deduplicate_documents(rows)
+        except Exception as exc:
+            if errors is None or (len(source_types) == 1 and not rows):
+                raise
+            errors.append({"source":source, "error":f"{source_type}: {type(exc).__name__}: {exc}"})
     return deduplicate_documents(rows)
 
 
@@ -259,6 +265,7 @@ def collect_requested_sources(
                 max_pages=max_pages,
                 limit=limit,
                 fetch_body=fetch_body,
+                errors=errors,
             )
         except Exception as exc:
             errors.append({

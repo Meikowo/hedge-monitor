@@ -1,6 +1,7 @@
 requests>=2.31
 python-dotenv>=1.0
-PyMuPDF>=1.24
+# Match tested native table parser; upgrade only after periodic report regression.
+PyMuPDF==1.28.0
 openai>=1.40
 PyYAML>=6.0
 openpyxl>=3.1

@@ -16,6 +16,7 @@ class NoteAlignmentTests(unittest.TestCase):
                 [label,'','-81,668.91']],105,'元',rejected_keys=rejected_keys)
         report=dict(report_id='r',code='600987',name='航民',title='半年报',report_period='2026H1',pdf_url='unused')
         with patch.object(extraction.cninfo,'download_pdf',return_value=b'pdf'), \
+             patch.object(extraction,'isolated_pdf_facts',side_effect=extraction.parse_pdf_facts), \
              patch.object(extraction,'locate_pdf',return_value=SimpleNamespace(marked_text=body,candidate_pages=[105])), \
              patch.object(extraction,'call_periodic_llm',return_value={'metrics':[candidate]}), \
              patch.object(extraction,'extract_derivative_table_metrics',return_value=([],set())), \

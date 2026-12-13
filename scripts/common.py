@@ -37,10 +37,12 @@ def llm_model() -> str:
 
 def retryable(rows, capacity, *, periodic=False):
     """One recovery attempt; keep the receipt in note across metadata refreshes."""
-    return [row for row in rows
-            if not (row.get("note") or "").startswith("自动补提:")
-            and (not periodic or (row.get("note") or "").startswith(("抽取处理中", "抽取失败:")))
-            ][:max(0, capacity)]
+    def eligible(note):
+        if periodic:
+            # One migration retry for legacy interrupted workers, never for explicit failures.
+            return note.startswith(("抽取处理中", "抽取失败:")) or note == "自动补提: 处理中；再次中断需人工复核"
+        return not note.startswith("自动补提:")
+    return [row for row in rows if eligible(row.get("note") or "")][:max(0, capacity)]
 
 
 def recover_queue(table, params, queued, capacity):

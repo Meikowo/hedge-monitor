@@ -121,13 +121,10 @@ def iter_documents(
     """Yield normalized official documents, one SSE result page at a time."""
     import requests
 
-    client = session or requests.Session()
-    client.headers.update(
-        {
-            "User-Agent": "Mozilla/5.0 hedge-monitor research",
-            "Referer": "https://www.sse.com.cn/regulation/supervision/inquiries/",
-        }
-    )
+    headers = {
+        "User-Agent": "Mozilla/5.0 hedge-monitor research",
+        "Referer": "https://www.sse.com.cn/regulation/supervision/inquiries/",
+    }
     page_no = 1
     while max_pages is None or page_no <= max_pages:
         params = _query_params(
@@ -137,33 +134,34 @@ def iter_documents(
             page_no=page_no,
             page_size=page_size,
         )
-        last_error: Exception | None = None
-        response = None
-        for attempt, backoff in enumerate((0, 1, 4), 1):
+        for attempt, backoff in enumerate((0, 2, 8), 1):
             if backoff:
                 time.sleep(backoff)
+            client = session or requests.Session()
+            client.headers.update(headers)
             try:
-                response = client.get(
-                    SSE_QUERY_URL,
-                    params=params,
-                    timeout=30,
-                )
+                response = client.get(SSE_QUERY_URL, params=params, timeout=30)
                 response.raise_for_status()
+                try:
+                    raw_text = response.content.decode("utf-8")
+                except UnicodeDecodeError:
+                    raw_text = response.content.decode("gb18030", errors="replace")
+                payload = unwrap_jsonp(raw_text)
+                page_help = payload.get("pageHelp") or {}
+                rows = payload.get("result")
+                if not rows and isinstance(page_help.get("data"), list):
+                    rows = page_help["data"]
+                if not isinstance(rows, list):
+                    raise ValueError("missing SSE result list")
                 break
-            except requests.RequestException as exc:
-                last_error = exc
-                response = None
-        if response is None:
-            raise RuntimeError(
-                f"SSE request failed after {attempt} attempts: {last_error}"
-            ) from last_error
-        try:
-            raw_text = response.content.decode("utf-8")
-        except UnicodeDecodeError:
-            raw_text = response.content.decode("gb18030", errors="replace")
-        payload = unwrap_jsonp(raw_text)
-        page_help = payload.get("pageHelp") or {}
-        rows = payload.get("result") or page_help.get("data") or []
+            except (requests.RequestException, ValueError) as exc:
+                if attempt == 3:
+                    raise RuntimeError(
+                        f"SSE {source_type} page {page_no} failed after {attempt} attempts: {exc}"
+                    ) from exc
+            finally:
+                if session is None:
+                    client.close()
         if not rows:
             return
         for row in rows:

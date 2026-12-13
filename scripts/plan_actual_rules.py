@@ -11,7 +11,7 @@ try:
 except ImportError:  # Direct script execution by the audit CLI.
     from metric_evidence import is_authorization_peak
 
-RULE_VERSION = 'm5-poc-v1.1'
+RULE_VERSION = 'm5-pilot-v1.2'
 FACT_BASIS = {
     'margin_end_cash': ('保证金占用', 'period_end'),
     'margin_peak_reported': ('保证金占用', 'period_peak'),
@@ -41,6 +41,19 @@ REASONS = {
     'unprocessed': '报告尚未提取，不能当作未披露',
     'actual_is_authorization': '原文为计划授权上限，不是已发生的实际占用',
 }
+
+
+def compare_underlyings(planned, actual, open_ended=False):
+    """Keep exposures and ambiguous pairs visible without treating them as new varieties."""
+    aliases = {'沪铜':'铜','金':'黄金','银':'白银','黄金原材料':'黄金'}
+    exposure = re.compile(r'应收|应付|贷款|借款|租赁|汇率|兑外汇|^(?:美元|港币|人民币|欧元|日元){2}$')
+    def clean(items):
+        return [aliases.get(s,s) for s in items if not exposure.search(s)]
+    result = compare_names(clean(planned),clean(actual),open_ended)
+    excluded = [s for s in planned+actual if exposure.search(s)]
+    if excluded and result['status'] == 'consistent':
+        result['status'] = 'insufficient_evidence'
+    return dict(result,plan_raw=planned,actual_raw=actual,unclassified=excluded)
 
 
 def result(status, **details):
@@ -165,6 +178,35 @@ def compare_numeric(report, metric, plans, report_scopes):
                unit_multiplier=scale, source_quota_ids=sorted({p['id'] for p, _ in applicable}),
                authorization_start=applicable[0][1][0].isoformat(),
                authorization_end=applicable[0][1][1].isoformat())
+
+
+def unit_collisions(facts):
+    """Triage equal nonzero face values under inconsistent multipliers; do not rescale."""
+    groups = {}
+    for fact in facts:
+        n = decimal_value(str(fact.get('value')).removeprefix('-'))
+        unit, page = fact.get('unit'), fact.get('page')
+        if not n or unit not in UNITS or not page or not fact.get('currency'):
+            continue
+        groups.setdefault((abs(n), fact['currency']), set()).add((page, unit))
+    return [dict(value=str(n), currency=c, locations=sorted(loc))
+            for (n,c),loc in groups.items() if len({u for _,u in loc}) > 1]
+
+
+def name_candidates(plans, report):
+    year = report['fiscal_year']
+    for plan in plans:
+        if plan.get('code') != report['code'] or not is_authorization_candidate(plan):
+            continue
+        if not plan.get('ann_date') or plan['ann_date'] > report['period_end']:
+            continue
+        period = compact(plan.get('period_text'))
+        if re.fullmatch(r'(有效期[:：]?)?20[0-9]{2}年度?',period) and str(year) not in period:
+            continue
+        dates = explicit_period(plan)
+        if dates and (dates[1].year < year or dates[0].year > year):
+            continue
+        yield plan
 
 
 def compare_names(plan_values, actual_values, open_ended=False):
